@@ -546,3 +546,63 @@ fn clear_empties_a_terminal_but_never_a_file() {
     stdout.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello\n");
 }
+
+#[test]
+fn the_command_learns_which_paths_changed() {
+    let fixture = Fixture::new();
+    let script =
+        fixture.script("echo \"[$RIPPLE_WATCH_CHANGED_PATHS]\" >> $LOG; test ! -e slow || exec sleep 60");
+    let _watch = fixture.watch(&[], &["sh", "-c", &script]);
+    assert_eq!(fixture.wait_for_runs(1), ["[]"]);
+
+    fixture.write("a b.txt", "");
+    fixture.write("sub/c.txt", "");
+    fixture.wait_for_run_containing("c.txt");
+    let runs = fixture.runs().join("\n");
+    assert!(runs.contains(fixture.path("a b.txt").to_str().unwrap()), "{runs}");
+
+    // This run is interrupted, so the next one has to deal with its changes as well.
+    fixture.write("slow", "");
+    fixture.wait_for_run_containing("slow");
+    let before = fixture.runs().len();
+    fixture.write("next.txt", "");
+    fixture.wait_for_run_containing("next.txt");
+    let runs = fixture.runs()[before..].join("\n");
+    assert!(runs.contains("/slow") && !runs.contains("a b.txt"), "{runs}");
+}
+
+#[test]
+fn enter_runs_the_command_again_without_taking_its_input() {
+    let fixture = Fixture::new();
+    // `cat` ends at once, because the command has an empty input of its own.
+    let script = fixture.script("cat >> $LOG; echo $$ >> $LOG; test -e quick || exec sleep 60");
+    let mut terminal = fixture.watch_in_terminal(&["--on-busy", "ignore"], &["sh", "-c", &script]);
+    terminal.watch.wait_for_output("press Enter to run again");
+    let first = fixture.wait_for_runs(1)[0].clone();
+
+    terminal.type_text("\n");
+    fixture.wait_for_runs(2);
+    assert!(!is_running(&first));
+    fixture.assert_no_more_runs(2);
+}
+
+#[test]
+fn enter_skips_the_pause_of_a_slowed_loop() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo run >> $LOG; date +%N > state");
+    let mut terminal = fixture.watch_in_terminal(&[], &["sh", "-c", &script]);
+    terminal.watch.wait_for_output("next run in 4s");
+    let runs = fixture.runs().len();
+
+    let typed = Instant::now();
+    terminal.type_text("\n");
+    fixture.wait_for_runs(runs + 1);
+    assert!(typed.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn the_duration_of_a_run_is_shown() {
+    let fixture = Fixture::new();
+    let watch = fixture.watch(&[], &["sleep", "0.3"]);
+    watch.wait_for_output("command ended: exit status: 0 after 3");
+}

@@ -1,7 +1,6 @@
 //! The main loop: waits for changes and decides when the command runs again.
 
 use std::error::Error;
-use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,8 +9,10 @@ use notify::Event;
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::changed_paths::ChangedPaths;
 use crate::cli::{Config, OnBusy};
 use crate::debounce::Debounce;
+use crate::keyboard;
 use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
 use crate::report;
 use crate::runner::Runner;
@@ -34,6 +35,8 @@ enum Message {
     File(notify::Result<Event>),
     /// Only wakes the loop, which then looks at the command.
     ChildEnded,
+    /// The user asked for a run.
+    RunNow,
     Quit(u8),
 }
 
@@ -52,6 +55,9 @@ struct Session<'a> {
     loop_guard: LoopGuard,
     /// Set while the next run is held back because of a suspected loop.
     paused_until: Option<Instant>,
+    run_now: bool,
+    /// What changed since the latest start.
+    changed: ChangedPaths,
     runner: Runner<'a>,
 }
 
@@ -60,11 +66,16 @@ pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
     let (sender, messages) = mpsc::channel();
     forward_signals(sender.clone())?;
     let selection = Selection::new(config)?;
+    let keyboard_sender = sender.clone();
     let backend = watcher::native_backend(move |event| {
         // The receiver is only gone while the program is ending.
         let _ = sender.send(Message::File(event));
     })?;
     let watcher = FileWatcher::start(&selection, backend)?;
+    if keyboard::is_available() {
+        keyboard::listen(move || keyboard_sender.send(Message::RunNow).is_ok());
+        report::info("press Enter to run again");
+    }
     Session::new(config, selection, messages, watcher, LATE_EVENT_WINDOW).run()
 }
 
@@ -100,6 +111,8 @@ impl<'a> Session<'a> {
             debounce: Debounce::new(config.debounce),
             loop_guard: LoopGuard::default(),
             paused_until: None,
+            run_now: false,
+            changed: ChangedPaths::default(),
             runner: Runner::new(config, late_event_window),
         }
     }
@@ -120,6 +133,7 @@ impl<'a> Session<'a> {
                 Some(Message::Quit(exit_code)) => return Ok(exit_code),
                 Some(Message::File(event)) => self.handle_event(event)?,
                 Some(Message::ChildEnded) => {}
+                Some(Message::RunNow) => self.run_now = true,
                 None => self.check_directories()?,
             }
             self.runner.check();
@@ -148,6 +162,9 @@ impl<'a> Session<'a> {
     }
 
     fn time_until_next_step(&self) -> Option<Duration> {
+        if self.run_now {
+            return Some(Duration::ZERO);
+        }
         let now = Instant::now();
         match self.paused_until {
             Some(end) => Some(end.saturating_duration_since(now)),
@@ -166,7 +183,12 @@ impl<'a> Session<'a> {
         if self.paused_until.is_some() {
             return self.start_run();
         }
-        self.runner.stop();
+        let unprocessed = self.runner.stop();
+        self.changed.merge(unprocessed);
+        if self.run_now {
+            self.loop_guard.reset();
+            return self.start_run();
+        }
         match self.loop_guard.finish_round() {
             None => self.start_run(),
             Some(slowdown) => {
@@ -209,65 +231,86 @@ impl<'a> Session<'a> {
     }
 
     fn handle_event(&mut self, event: notify::Result<Event>) -> Result<(), Box<dyn Error>> {
-        let Some(change) = self.inspect_event(event)? else {
+        let Some(change) = self.read_event(event)?.and_then(|change| self.keep_news(change)) else {
             return Ok(());
         };
-        if self.config.on_busy == OnBusy::Ignore && self.happened_while_busy(&change) {
-            return Ok(());
-        }
-        let changed_by_command = match &change {
-            Change::Path(path) => self.runner.was_active_at_change_of(path).then(|| path.clone()),
-            Change::Unknown => None,
-        };
-        match changed_by_command {
-            // The run after the pause sees it anyway.
-            Some(_) if self.paused_until.is_some() => return Ok(()),
-            Some(path) => self.record_disturbance(path),
-            None => {
-                self.loop_guard.reset();
-                self.paused_until = None;
+        if self.is_made_by_command(&change) {
+            if self.paused_until.is_some() {
+                // The run after the pause sees it anyway.
+                return Ok(());
             }
+            self.record_disturbance(&change);
+        } else {
+            self.loop_guard.reset();
+            self.paused_until = None;
         }
         if !self.debounce.is_pending() {
             report_change(&change);
         }
         self.debounce.record(Instant::now());
+        self.collect(change);
         Ok(())
     }
 
-    fn happened_while_busy(&self, change: &Change) -> bool {
+    fn read_event(&mut self, event: notify::Result<Event>) -> notify::Result<Option<Change>> {
+        event.map_or_else(
+            |error| {
+                report::warning(&format!("watching: {error}"));
+                Ok(None)
+            },
+            |event| self.watcher.process(&event),
+        )
+    }
+
+    /// Removes what the current run has seen already, or what does not count while it is busy.
+    fn keep_news(&self, change: Change) -> Option<Change> {
+        let drops_when_busy = self.config.on_busy == OnBusy::Ignore;
         match change {
-            Change::Path(path) => self.runner.was_busy_at_change_of(path),
-            Change::Unknown => self.runner.is_busy(),
+            Change::Unknown if drops_when_busy && self.runner.is_busy() => None,
+            Change::Unknown => Some(change),
+            Change::Paths { mut reported, affected } => {
+                reported.retain(|path| {
+                    !self.runner.has_seen(path)
+                        && !(drops_when_busy && self.runner.was_busy_at_change_of(path))
+                });
+                (!reported.is_empty()).then_some(Change::Paths { reported, affected })
+            }
         }
     }
 
-    fn record_disturbance(&mut self, path: PathBuf) {
-        self.loop_guard.record(&path, self.runner.time_since_start());
+    /// Only a guess while the command is active, the loop guard looks for the repetition.
+    fn is_made_by_command(&self, change: &Change) -> bool {
+        match change {
+            Change::Paths { reported, .. } => {
+                reported.iter().all(|path| self.runner.was_active_at_change_of(path))
+            }
+            Change::Unknown => false,
+        }
     }
 
-    fn inspect_event(&mut self, event: notify::Result<Event>) -> notify::Result<Option<Change>> {
-        let change = match event {
-            Ok(event) => self.watcher.process(&event)?,
-            Err(error) => {
-                report::warning(&format!("watching: {error}"));
-                None
-            }
-        };
-        Ok(change.filter(|change| match change {
-            Change::Path(path) => !self.runner.has_seen(path),
-            Change::Unknown => true,
-        }))
+    fn record_disturbance(&mut self, change: &Change) {
+        if let Change::Paths { reported, .. } = change {
+            let time = self.runner.time_since_start();
+            reported.iter().for_each(|path| self.loop_guard.record(path, time));
+        }
+    }
+
+    fn collect(&mut self, change: Change) {
+        match change {
+            Change::Paths { affected, .. } => affected.into_iter().for_each(|path| self.changed.add(path)),
+            Change::Unknown => self.changed.mark_incomplete(),
+        }
     }
 
     fn start_run(&mut self) -> Result<Flow, Box<dyn Error>> {
         self.debounce.clear();
         self.paused_until = None;
+        self.run_now = false;
         self.runner.prepare_start();
         if let Flow::Quit(exit_code) = self.discard_seen_changes()? {
             return Ok(Flow::Quit(exit_code));
         }
-        self.runner.start();
+        self.runner.start(std::mem::take(&mut self.changed));
         Ok(Flow::Continue)
     }
 
@@ -277,9 +320,11 @@ impl<'a> Session<'a> {
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::Quit(exit_code) => return Ok(Flow::Quit(exit_code)),
-                Message::ChildEnded => {}
+                Message::ChildEnded | Message::RunNow => {}
                 Message::File(event) => {
-                    self.inspect_event(event)?;
+                    if let Some(change) = self.read_event(event)? {
+                        self.collect(change);
+                    }
                 }
             }
         }
@@ -289,7 +334,12 @@ impl<'a> Session<'a> {
 
 fn report_change(change: &Change) {
     match change {
-        Change::Path(path) => report::info(&format!("changed {path:?}")),
+        Change::Paths { reported, .. } => {
+            // One is enough to explain the run, the command gets the whole list.
+            if let Some(path) = reported.first() {
+                report::info(&format!("changed {path:?}"));
+            }
+        }
         Change::Unknown => report::info("too many changes at once, assuming a change"),
     }
 }

@@ -120,6 +120,10 @@ impl Fixture {
         wait_until(&format!("run {line:?}"), || self.runs().iter().any(|run| run == line));
     }
 
+    pub fn wait_for_run_containing(&self, text: &str) {
+        wait_until(&format!("run with {text:?}"), || self.runs().iter().any(|run| run.contains(text)));
+    }
+
     pub fn assert_no_more_runs(&self, count: usize) {
         thread::sleep(SETTLE_TIME);
         assert_eq!(self.runs().len(), count);

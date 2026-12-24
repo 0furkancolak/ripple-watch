@@ -1,6 +1,8 @@
+mod changed_paths;
 mod cli;
 mod debounce;
 mod ignore_rules;
+mod keyboard;
 mod loop_guard;
 mod process;
 mod report;

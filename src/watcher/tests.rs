@@ -27,7 +27,7 @@ fn reads_are_not_changes() {
     let read = event_for(EventKind::Access(AccessKind::Any), &directory, "a");
     let write = event_for(EventKind::Modify(ModifyKind::Any), &directory, "a");
     assert_eq!(watcher.process(&read).unwrap(), None);
-    assert!(matches!(watcher.process(&write).unwrap(), Some(Change::Path(_))));
+    assert!(matches!(watcher.process(&write).unwrap(), Some(Change::Paths { .. })));
 }
 
 #[test]
@@ -58,4 +58,22 @@ fn a_missing_path_is_an_error() {
     let missing = directory.path().join("missing");
     let error = start(vec![missing]).err().unwrap();
     assert!(error.to_string().contains("cannot watch"));
+}
+
+#[test]
+fn files_that_came_with_a_directory_are_found() {
+    let directory = tempfile::tempdir().unwrap();
+    for name in ["new/deep/a.rs", "new/b.txt", "new/target/c.rs"] {
+        let path = directory.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(directory.path().join(".gitignore"), "target/\n").unwrap();
+    let mut watcher = watch(&directory, &["."]);
+    watcher.extensions = Extensions::new(&["rs".into()]);
+
+    let created = event_for(EventKind::Create(CreateKind::Folder), &directory, "new");
+    let expected =
+        Change::Paths { reported: created.paths.clone(), affected: vec![created.paths[0].join("deep/a.rs")] };
+    assert_eq!(watcher.process(&created).unwrap(), Some(expected));
 }

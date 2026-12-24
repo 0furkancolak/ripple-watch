@@ -12,6 +12,7 @@ use notify::{Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, 
 use crate::cli;
 use crate::ignore_rules::{self, IgnoreRules};
 
+mod arrivals;
 mod extensions;
 use extensions::Extensions;
 
@@ -68,7 +69,12 @@ struct Identity {
 
 #[derive(Debug, PartialEq)]
 pub enum Change {
-    Path(PathBuf),
+    Paths {
+        /// What the event was about, never empty.
+        reported: Vec<PathBuf>,
+        /// The files to tell the command about, including those that came with a new directory.
+        affected: Vec<PathBuf>,
+    },
     /// The operating system dropped events, so anything may have changed.
     Unknown,
 }
@@ -125,11 +131,21 @@ impl FileWatcher {
         if event.need_rescan() {
             return Ok(Some(Change::Unknown));
         }
-        let changed = event
-            .paths
-            .iter()
-            .find(|path| self.roots.iter_mut().any(|root| root.covers(path, event.kind, &self.extensions)));
-        Ok(changed.map(|path| Change::Path(path.clone())))
+        let mut reported = Vec::new();
+        let mut affected = Vec::new();
+        for path in &event.paths {
+            let files = self.files_affected_by(path, event.kind);
+            if !files.is_empty() {
+                reported.push(path.clone());
+                affected.extend(files);
+            }
+        }
+        Ok((!reported.is_empty()).then_some(Change::Paths { reported, affected }))
+    }
+
+    fn files_affected_by(&mut self, path: &Path, kind: EventKind) -> Vec<PathBuf> {
+        let extensions = &self.extensions;
+        self.roots.iter_mut().flat_map(|root| root.files_affected_by(path, kind, extensions)).collect()
     }
 
     /// Finds a watched directory that was deleted, moved or replaced. Its watch is dead, and going
@@ -168,13 +184,24 @@ impl Root {
         }
     }
 
-    fn covers(&mut self, path: &Path, kind: EventKind, extensions: &Extensions) -> bool {
-        match &mut self.target {
-            Target::File(file) => path == file,
-            Target::Tree(rules) => {
-                path != self.directory && !rules.is_ignored(path) && extensions.cover(path, kind, rules)
-            }
+    /// The path itself if it matters, and the files that came with it if it is a new directory.
+    fn files_affected_by(&mut self, path: &Path, kind: EventKind, extensions: &Extensions) -> Vec<PathBuf> {
+        let rules = match &mut self.target {
+            Target::File(file) if path == file => return vec![path.to_path_buf()],
+            Target::File(_) => return Vec::new(),
+            Target::Tree(rules) => rules,
+        };
+        if path == self.directory || rules.is_ignored(path) {
+            return Vec::new();
         }
+        let mut files = Vec::new();
+        if extensions.accept(path) {
+            files.push(path.to_path_buf());
+        }
+        if arrivals::may_bring_files(kind, path) {
+            files.extend(arrivals::files_below(path, rules, extensions));
+        }
+        files
     }
 
     fn is_in_place(&self) -> bool {

@@ -1,12 +1,13 @@
 //! Runs the command in its own process group, so that everything it starts can be stopped with it.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::changed_paths::Variable;
 use group::ProcessGroup;
 
 mod group;
@@ -46,8 +47,15 @@ pub enum StopOutcome {
 }
 
 impl Run {
-    pub fn start(program: &OsString, arguments: &[OsString]) -> io::Result<Self> {
-        let leader = Command::new(program)
+    pub fn start(program: &OsStr, arguments: &[OsString], environment: &[Variable]) -> io::Result<Self> {
+        let mut command = Command::new(program);
+        for (name, value) in environment {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let leader = command
             .args(arguments)
             // A background process group is suspended when it reads from the terminal.
             .stdin(Stdio::null())

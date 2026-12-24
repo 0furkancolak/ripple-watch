@@ -1,7 +1,7 @@
 //! Drives the session with a source of events that reports late, as FSEvents on macOS may do.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use notify::{NullWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 use tempfile::TempDir;

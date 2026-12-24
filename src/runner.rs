@@ -5,6 +5,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::changed_paths::ChangedPaths;
 use crate::cli::Config;
 use crate::process::{Run, StopOutcome};
 use crate::report;
@@ -23,6 +24,8 @@ pub struct Runner<'a> {
     /// The same for the command itself, without background processes that it leaves behind.
     busy_until: Option<SystemTime>,
     is_busy: bool,
+    /// Changes given to a run that has not finished on its own yet.
+    unprocessed: ChangedPaths,
     run: Option<Run>,
 }
 
@@ -36,6 +39,7 @@ impl<'a> Runner<'a> {
             active_until: None,
             busy_until: None,
             is_busy: false,
+            unprocessed: ChangedPaths::default(),
             run: None,
         }
     }
@@ -71,14 +75,14 @@ impl<'a> Runner<'a> {
         self.start_mark = StartMark::place(self.late_event_window);
     }
 
-    pub fn start(&mut self) {
+    pub fn start(&mut self, changed: ChangedPaths) {
         if self.config.clear {
             clear_terminal();
         }
         let program = &self.config.program;
         report::info(&format!("running {}", describe_program(program)));
         self.started = Instant::now();
-        match Run::start(program, &self.config.arguments) {
+        match Run::start(program, &self.config.arguments, &changed.to_environment()) {
             Ok(run) => {
                 self.run = Some(run);
                 self.is_busy = true;
@@ -86,6 +90,7 @@ impl<'a> Runner<'a> {
             // The next change may bring the program back, for example a script or a build result.
             Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
         }
+        self.unprocessed = changed;
     }
 
     /// Notices and reports the end of the command.
@@ -96,7 +101,8 @@ impl<'a> Runner<'a> {
         match run.take_exit_status() {
             Ok(None) => {}
             Ok(Some(status)) => {
-                report::info(&format!("command ended: {status}"));
+                report::info(&format!("command ended: {status} after {:.1?}", self.started.elapsed()));
+                self.unprocessed = ChangedPaths::default();
                 self.set_idle();
             }
             Err(error) => {
@@ -109,12 +115,17 @@ impl<'a> Runner<'a> {
         }
     }
 
-    pub fn stop(&mut self) {
+    /// Returns the changes that the command did not get to deal with completely.
+    pub fn stop(&mut self) -> ChangedPaths {
         // Reports the status of a command that has just ended on its own.
         self.check();
-        let Some(run) = self.run.take() else {
-            return;
-        };
+        if let Some(run) = self.run.take() {
+            self.stop_run(run);
+        }
+        std::mem::take(&mut self.unprocessed)
+    }
+
+    fn stop_run(&mut self, run: Run) {
         match run.stop(self.config.grace) {
             StopOutcome::Terminated => report::info("previous run stopped"),
             StopOutcome::Killed => report::info("previous run killed after the grace period"),
