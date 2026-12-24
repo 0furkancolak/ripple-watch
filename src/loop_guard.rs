@@ -13,7 +13,7 @@ use std::time::Duration;
 mod tests;
 
 /// Disturbed runs in a row that count as a loop when one path is part of all of them.
-const ROUNDS_WITH_COMMON_PATH: usize = 5;
+const ROUNDS_WITH_COMMON_PATH: usize = 6;
 /// The same without a common path, for commands that create differently named files.
 const ROUNDS_WITH_ANY_PATH: usize = 10;
 const MAX_PATHS_PER_ROUND: usize = 100;
@@ -21,8 +21,9 @@ const MAX_PATHS_PER_ROUND: usize = 100;
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 
-/// Allowed spread between the earliest and the latest disturbance, on top of half the earliest.
-const TIMING_TOLERANCE: Duration = Duration::from_millis(300);
+/// Allowed spread between the earliest and the latest disturbance, on top of a tenth of the earliest.
+/// Programs repeat themselves this closely, people hardly ever do.
+const TIMING_TOLERANCE: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct LoopGuard {
@@ -118,6 +119,6 @@ impl LoopGuard {
         let rounds: Vec<&Round> = self.rounds.range(first..).collect();
         let times = || rounds.iter().map(|round| round.first_change_after);
         let (earliest, latest) = (times().min()?, times().max()?);
-        (latest <= earliest + earliest / 2 + TIMING_TOLERANCE).then_some(rounds)
+        (latest <= earliest + earliest / 10 + TIMING_TOLERANCE).then_some(rounds)
     }
 }

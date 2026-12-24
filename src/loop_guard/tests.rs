@@ -59,9 +59,20 @@ fn an_undisturbed_run_and_a_reset_start_over() {
 #[test]
 fn slow_commands_may_vary_in_proportion() {
     let mut guard = LoopGuard::default();
-    let times = [20, 25, 22, 28].map(Duration::from_secs);
+    let times = [20_000, 21_500, 20_700, 21_900, 20_300].map(Duration::from_millis);
     for time in times {
         assert_eq!(disturb(&mut guard, "report", time), None);
     }
-    assert!(disturb(&mut guard, "report", Duration::from_secs(24)).is_some());
+    assert!(disturb(&mut guard, "report", Duration::from_secs(21)).is_some());
+}
+
+#[test]
+fn a_user_with_a_steady_rhythm_is_not_a_loop() {
+    let mut guard = LoopGuard::default();
+    for milliseconds in
+        [10_000, 12_000, 15_000, 11_000, 14_000, 10_500, 1_100, 1_500, 900, 1_300, 1_000, 1_400]
+    {
+        let time = Duration::from_millis(milliseconds);
+        assert_eq!(disturb(&mut guard, "main.rs", time), None, "{time:?}");
+    }
 }

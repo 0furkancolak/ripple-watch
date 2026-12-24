@@ -38,7 +38,11 @@ When to run:
 Other:
       --clear           Clear the terminal before every run
   -h, --help            Show this help
-  -V, --version         Show the version";
+  -V, --version         Show the version
+
+COMMAND finds the changed paths in RIPPLE_WATCH_CHANGED_PATHS, one per line.
+RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete.
+In a terminal, press Enter to run COMMAND again.";
 
 /// Long options whose value may also be attached with `=`.
 const VALUE_OPTIONS: [&str; 6] = ["--watch", "--ignore", "--exts", "--on-busy", "--debounce", "--grace"];
