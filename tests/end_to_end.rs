@@ -296,7 +296,10 @@ fn help_survives_a_closed_pipe() {
 }
 
 /// What editors leave next to a file that is open or being saved.
-const EDITOR_FILES: [&str; 10] = [
+const EDITOR_FILES: [&str; 13] = [
+    ".Makefile.swp",
+    ".Makefile.swpx",
+    ".swpx",
     ".a.txt.swp",
     ".a.txt.swo",
     ".a.txt.swx",

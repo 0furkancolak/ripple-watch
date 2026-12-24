@@ -15,10 +15,13 @@ use crate::report;
 mod tests;
 
 /// Files that editors and Finder create next to the ones being worked on.
-pub const DEFAULT_PATTERNS: [&str; 7] = [
+pub const DEFAULT_PATTERNS: [&str; 9] = [
     // vim swap files, and the file it creates to test whether a directory is writable
     ".*.sw[l-px]",
     ".sw[l-px]",
+    // vim creates these briefly to find out whether the file system shortens names
+    ".*.swpx",
+    ".swpx",
     "4913",
     // backups of vim, emacs and others
     "*~",
