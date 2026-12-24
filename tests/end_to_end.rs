@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::time::Duration;
 
-use support::{Fixture, is_running};
+use support::{Fixture, is_running, run_with_closed_stdout};
 
 #[test]
 fn a_change_reruns_the_command() {
@@ -123,7 +123,9 @@ fn files_written_while_stopping_do_not_cause_an_endless_loop() {
 
 #[test]
 fn signals_stop_the_command_and_its_children() {
-    for (signal, exit_code) in [(libc::SIGINT, 130), (libc::SIGTERM, 143), (libc::SIGHUP, 129)] {
+    for (signal, exit_code) in
+        [(libc::SIGINT, 130), (libc::SIGTERM, 143), (libc::SIGHUP, 129), (libc::SIGQUIT, 131)]
+    {
         let fixture = Fixture::new();
         let script = fixture.script("sleep 60 & echo $! >> $LOG; echo $$ >> $LOG; wait");
         let mut watch = fixture.watch(&[], &["sh", "-c", &script]);
@@ -215,4 +217,79 @@ fn invalid_input_is_reported() {
         assert_eq!(watch.wait_for_exit(), Some(exit_code), "{arguments:?}");
         watch.wait_for_output(message);
     }
+}
+
+#[test]
+fn replacing_a_parent_of_the_watched_directory_ends_the_program() {
+    let fixture = Fixture::new();
+    fixture.write("up/src/a", "");
+    let mut watch = fixture.watch_and_log_runs(&["-w", "up/src"]);
+    fixture.wait_for_runs(1);
+
+    fs::rename(fixture.path("up"), fixture.path("old")).unwrap();
+    fixture.write("up/src/a", "new");
+    assert_eq!(watch.wait_for_exit(), Some(1));
+    watch.wait_for_output("was removed or replaced");
+}
+
+#[test]
+fn unreadable_directories_do_not_prevent_the_start() {
+    let fixture = Fixture::new();
+    fixture.write(".gitignore", "ignored/\n");
+    fixture.write("ignored/a", "");
+    fixture.write("private/a", "");
+    fixture.set_mode("ignored", 0o000);
+    fixture.set_mode("private", 0o000);
+    let watch = fixture.watch_and_log_runs(&[]);
+    fixture.wait_for_runs(1);
+
+    fixture.write("a.txt", "");
+    fixture.wait_for_runs(2);
+    let output = watch.output();
+    // The superuser may read everything and gets no warning.
+    let is_restricted = fs::read_dir(fixture.path("private")).is_err();
+    assert_eq!(output.contains("not watching") && output.contains("private"), is_restricted, "{output}");
+    assert!(!output.contains("ignored"), "{output}");
+
+    fixture.set_mode("ignored", 0o755);
+    fixture.set_mode("private", 0o755);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ignored_directories_are_not_registered_until_the_rules_change() {
+    let fixture = Fixture::new();
+    fixture.write(".gitignore", "target/\n");
+    fixture.write("target/debug/a", "");
+    fixture.write("src/a", "");
+    let watch = fixture.watch_and_log_runs(&[]);
+    fixture.wait_for_runs(1);
+    assert_eq!(watch.registered_directories(), 2);
+
+    fixture.write(".gitignore", "");
+    fixture.wait_for_runs(2);
+    assert_eq!(watch.registered_directories(), 4);
+
+    fixture.write("target/debug/a", "new");
+    fixture.wait_for_runs(3);
+}
+
+#[test]
+fn a_directory_moved_into_the_tree_is_followed() {
+    let fixture = Fixture::new();
+    fixture.write("tree/a", "");
+    fixture.write("other/deep/b", "");
+    let _watch = fixture.watch_and_log_runs(&["-w", "tree"]);
+    fixture.wait_for_runs(1);
+
+    fs::rename(fixture.path("other"), fixture.path("tree/other")).unwrap();
+    fixture.wait_for_runs(2);
+    fixture.write("tree/other/deep/b", "new");
+    fixture.wait_for_runs(3);
+}
+
+#[test]
+fn help_survives_a_closed_pipe() {
+    assert_eq!(run_with_closed_stdout("--help"), Some(0));
+    assert_eq!(run_with_closed_stdout("--version"), Some(0));
 }

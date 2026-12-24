@@ -4,8 +4,10 @@ mod ignore_rules;
 mod process;
 mod report;
 mod session;
+mod start_mark;
 mod watcher;
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use cli::Request;
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
 }
 
 fn print_and_succeed(text: &str) -> ExitCode {
-    println!("{text}");
+    // `println!` panics when the reader is gone, as in `ripple-watch --help | head -1`.
+    let _ = writeln!(std::io::stdout(), "{text}");
     ExitCode::SUCCESS
 }

@@ -1,11 +1,13 @@
 //! Decides whether a changed path is ignored, following git's precedence rules.
 
 use std::collections::HashMap;
+use std::fmt::Display;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::{self, Gitignore, GitignoreBuilder};
 
 use crate::report;
 
@@ -13,8 +15,9 @@ use crate::report;
 mod tests;
 
 const GIT_DIRECTORY: &str = ".git";
-const IGNORE_FILE: &str = ".gitignore";
+pub const IGNORE_FILE: &str = ".gitignore";
 const EXCLUDE_FILE: &str = ".git/info/exclude";
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 pub struct IgnoreRules {
     /// Explicitly watched directory. Rules never ignore it, only what is below it.
@@ -22,7 +25,8 @@ pub struct IgnoreRules {
     /// Repository root, or the watched directory outside a repository.
     top: PathBuf,
     extra: Gitignore,
-    global: Gitignore,
+    /// The user's `core.excludesFile`.
+    global_file: Option<PathBuf>,
     files: HashMap<PathBuf, LoadedFile>,
 }
 
@@ -50,11 +54,7 @@ impl IgnoreRules {
             .find(|directory| directory.join(GIT_DIRECTORY).exists())
             .unwrap_or(&watched)
             .to_path_buf();
-        let (global, problem) = GitignoreBuilder::new(&top).build_global();
-        if let Some(problem) = problem {
-            report::warning(&format!("global gitignore: {problem}"));
-        }
-        Self { watched, top, extra, global, files: HashMap::new() }
+        Self { watched, top, extra, global_file: gitignore::gitconfig_excludes_path(), files: HashMap::new() }
     }
 
     /// Like git, an ignored directory hides everything below it, so each level is checked in turn.
@@ -98,7 +98,7 @@ impl IgnoreRules {
                 return verdict;
             }
         }
-        verdict(&self.global, path, is_directory).unwrap_or(false)
+        false
     }
 
     /// Rule files that apply to `path` with the directory their patterns are relative to,
@@ -109,6 +109,7 @@ impl IgnoreRules {
             .take_while(|directory| directory.starts_with(&self.top))
             .map(|directory| (directory.join(IGNORE_FILE), directory.to_path_buf()))
             .chain([(self.top.join(EXCLUDE_FILE), self.top.clone())])
+            .chain(self.global_file.iter().map(|file| (file.clone(), self.top.clone())))
             .collect()
     }
 
@@ -152,11 +153,31 @@ fn file_version(path: &Path) -> Option<FileVersion> {
 /// Broken lines are reported and skipped, the remaining rules still apply.
 fn read_rules(rule_file: &Path, base: &Path) -> Gitignore {
     let mut builder = GitignoreBuilder::new(base);
-    if let Some(problem) = builder.add(rule_file) {
-        report::warning(&format!("{problem}"));
+    let content = fs::read(rule_file).unwrap_or_else(|problem| {
+        warn_about(rule_file, &problem);
+        Vec::new()
+    });
+    let content = content.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&content);
+    for (index, line) in content.split(|byte| *byte == b'\n').enumerate() {
+        if let Err(problem) = add_rule(&mut builder, line) {
+            warn_about(rule_file, &format!("line {}: {problem}", index + 1));
+        }
     }
     builder.build().unwrap_or_else(|problem| {
-        report::warning(&format!("{}: {problem}", rule_file.display()));
+        warn_about(rule_file, &problem);
         Gitignore::empty()
     })
+}
+
+fn add_rule(builder: &mut GitignoreBuilder, line: &[u8]) -> Result<(), String> {
+    if line.starts_with(b"#") {
+        return Ok(());
+    }
+    let line = str::from_utf8(line).map_err(|_| "not valid UTF-8")?;
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    builder.add_line(None, line).map(|_| ()).map_err(|problem| problem.to_string())
+}
+
+fn warn_about(rule_file: &Path, problem: &impl Display) {
+    report::warning(&format!("{}: {problem}", rule_file.display()));
 }

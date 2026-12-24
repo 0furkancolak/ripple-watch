@@ -4,18 +4,28 @@ use std::error::Error;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use ignore::gitignore::Gitignore;
 use notify::{Config, Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::ignore_rules::{self, IgnoreRules};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as tree;
+
+#[cfg(not(target_os = "linux"))]
+mod recursive;
+#[cfg(not(target_os = "linux"))]
+use recursive as tree;
+
 #[cfg(test)]
 mod tests;
 
 pub struct FileWatcher {
-    /// Dropping it would end the watch.
-    _backend: RecommendedWatcher,
+    backend: RecommendedWatcher,
     roots: Vec<Root>,
 }
 
@@ -33,10 +43,13 @@ enum Target {
     Tree(Box<IgnoreRules>),
 }
 
+/// A new directory may get the inode number of a deleted one, but not its creation time.
 #[derive(PartialEq)]
 struct Identity {
     device: u64,
     inode: u64,
+    /// Not every file system stores it.
+    created: Option<SystemTime>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,37 +78,34 @@ impl FileWatcher {
         // FSEvents on macOS does not follow links either.
         let config = Config::default().with_follow_symlinks(false);
         let mut backend = RecommendedWatcher::new(handler, config)?;
-        for root in &roots {
-            backend
-                .watch(&root.directory, root.recursive_mode())
+        for root in &mut roots {
+            root.register(&mut backend)
                 .map_err(|error| format!("cannot watch {:?}: {error}", root.directory))?;
         }
-        Ok(Self { _backend: backend, roots })
+        Ok(Self { backend, roots })
     }
 
-    pub fn relevant_change(&mut self, event: &Event) -> Option<Change> {
-        if event.need_rescan() {
-            return Some(Change::Unknown);
-        }
+    /// Keeps the watch complete and tells whether the event is a change that matters.
+    pub fn process(&mut self, event: &Event) -> notify::Result<Option<Change>> {
         // The command reads the files it works on, which must not trigger the next run.
         if matches!(event.kind, EventKind::Access(_)) {
-            return None;
+            return Ok(None);
         }
-        event
-            .paths
-            .iter()
-            .find(|path| self.roots.iter_mut().any(|root| root.covers(path)))
-            .map(|path| Change::Path(path.clone()))
+        for root in &mut self.roots {
+            root.follow(&mut self.backend, event)?;
+        }
+        if event.need_rescan() {
+            return Ok(Some(Change::Unknown));
+        }
+        let changed = event.paths.iter().find(|path| self.roots.iter_mut().any(|root| root.covers(path)));
+        Ok(changed.map(|path| Change::Path(path.clone())))
     }
 
     /// Finds a watched directory that was deleted, moved or replaced. Its watch is dead, and going
-    /// on would look like nothing ever changes.
-    pub fn lost_directory(&self, event: &Event) -> Option<&Path> {
-        self.roots
-            .iter()
-            .filter(|root| event.paths.contains(&root.directory))
-            .find(|root| !root.is_in_place())
-            .map(|root| root.directory.as_path())
+    /// on would look like nothing ever changes. A moved parent directory causes no event, so this
+    /// has to be asked regularly.
+    pub fn lost_directory(&self) -> Option<&Path> {
+        self.roots.iter().find(|root| !root.is_in_place()).map(|root| root.directory.as_path())
     }
 }
 
@@ -113,10 +123,17 @@ impl Root {
         Ok(Self { identity: Identity::of(&directory)?, directory, target })
     }
 
-    fn recursive_mode(&self) -> RecursiveMode {
-        match self.target {
-            Target::File(_) => RecursiveMode::NonRecursive,
-            Target::Tree(_) => RecursiveMode::Recursive,
+    fn register(&mut self, backend: &mut RecommendedWatcher) -> notify::Result<()> {
+        match &mut self.target {
+            Target::File(_) => backend.watch(&self.directory, RecursiveMode::NonRecursive),
+            Target::Tree(rules) => tree::watch(backend, &self.directory, rules),
+        }
+    }
+
+    fn follow(&mut self, backend: &mut RecommendedWatcher, event: &Event) -> notify::Result<()> {
+        match &mut self.target {
+            Target::File(_) => Ok(()),
+            Target::Tree(rules) => tree::follow(backend, &self.directory, rules, event),
         }
     }
 
@@ -135,6 +152,6 @@ impl Root {
 impl Identity {
     fn of(path: &Path) -> io::Result<Self> {
         let metadata = path.metadata()?;
-        Ok(Self { device: metadata.dev(), inode: metadata.ino() })
+        Ok(Self { device: metadata.dev(), inode: metadata.ino(), created: metadata.created().ok() })
     }
 }

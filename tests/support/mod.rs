@@ -39,6 +39,10 @@ impl Fixture {
         fs::write(path, content).unwrap();
     }
 
+    pub fn set_mode(&self, name: &str, mode: u32) {
+        fs::set_permissions(self.path(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+
     /// Moves the finished file into place, so that it is never executed while still open.
     pub fn write_executable(&self, name: &str, content: &str) {
         let draft = self.outside.path().join(name);
@@ -95,7 +99,19 @@ impl Fixture {
 
 impl Watch {
     pub fn wait_for_output(&self, text: &str) {
-        wait_until(&format!("output {text:?}"), || fs::read_to_string(&self.output).unwrap().contains(text));
+        wait_until(&format!("output {text:?}"), || self.output().contains(text));
+    }
+
+    pub fn output(&self) -> String {
+        fs::read_to_string(&self.output).unwrap()
+    }
+
+    /// Counts the program's inotify watches.
+    #[cfg(target_os = "linux")]
+    pub fn registered_directories(&self) -> usize {
+        let descriptors = fs::read_dir(format!("/proc/{}/fdinfo", self.program.id())).unwrap();
+        let details = descriptors.filter_map(|entry| fs::read_to_string(entry.unwrap().path()).ok());
+        details.map(|text| text.lines().filter(|line| line.starts_with("inotify wd:")).count()).sum()
     }
 
     pub fn wait_for_exit(&mut self) -> Option<i32> {
@@ -121,6 +137,13 @@ impl Drop for Watch {
             let _ = self.program.wait();
         }
     }
+}
+
+pub fn run_with_closed_stdout(option: &str) -> Option<i32> {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let status = Command::new(env!("CARGO_BIN_EXE_ripple-watch")).arg(option).stdout(writer).status();
+    status.unwrap().code()
 }
 
 /// Zombies have ended already and only wait to be collected.

@@ -6,17 +6,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use notify::Event;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::cli::Config;
 use crate::debounce::Debounce;
 use crate::process::{Run, StopOutcome};
 use crate::report;
+use crate::start_mark::StartMark;
 use crate::watcher::{Change, FileWatcher};
 
 /// How often a running command is checked for its end.
 const RUN_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How often the watched directories are checked for having been moved away.
+const DIRECTORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Shells report a process ended by signal N as 128 + N.
 const SIGNAL_EXIT_BASE: u8 = 128;
 
@@ -36,6 +39,7 @@ struct Session<'a> {
     messages: Receiver<Message>,
     watcher: FileWatcher,
     debounce: Debounce,
+    start_mark: StartMark,
     run: Option<Run>,
 }
 
@@ -47,15 +51,21 @@ pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
         // The receiver is only gone while the program is ending.
         let _ = sender.send(Message::File(event));
     })?;
-    let mut session =
-        Session { config, messages, watcher, debounce: Debounce::new(config.debounce), run: None };
+    let mut session = Session {
+        config,
+        messages,
+        watcher,
+        debounce: Debounce::new(config.debounce),
+        start_mark: StartMark::place(),
+        run: None,
+    };
     let result = session.watch();
     session.stop_run();
     result
 }
 
 fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
-    let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
+    let mut signals = Signals::new([SIGINT, SIGQUIT, SIGTERM, SIGHUP])?;
     thread::spawn(move || {
         for signal in signals.forever() {
             let exit_code = SIGNAL_EXIT_BASE.saturating_add(signal as u8);
@@ -69,12 +79,14 @@ fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
 
 impl Session<'_> {
     fn watch(&mut self) -> Result<u8, Box<dyn Error>> {
-        self.start_run();
+        if let Flow::Quit(exit_code) = self.restart()? {
+            return Ok(exit_code);
+        }
         loop {
             match self.next_message()? {
                 Some(Message::Quit(exit_code)) => return Ok(exit_code),
                 Some(Message::File(event)) => self.handle_event(event)?,
-                None => {}
+                None => self.check_directories()?,
             }
             self.check_run();
             let is_settled = self.debounce.remaining(Instant::now()) == Some(Duration::ZERO);
@@ -84,17 +96,25 @@ impl Session<'_> {
         }
     }
 
-    /// Blocks until a message arrives or there is something to check.
+    /// Waits for a message until there is something else to check.
     fn next_message(&self) -> Result<Option<Message>, RecvTimeoutError> {
-        let run_check = self.run.as_ref().map(|_| RUN_POLL_INTERVAL);
-        let debounce_end = self.debounce.remaining(Instant::now());
-        let Some(timeout) = run_check.into_iter().chain(debounce_end).min() else {
-            return Ok(Some(self.messages.recv()?));
+        let check_interval = match self.run {
+            Some(_) => RUN_POLL_INTERVAL,
+            None => DIRECTORY_CHECK_INTERVAL,
         };
+        let debounce_end = self.debounce.remaining(Instant::now());
+        let timeout = debounce_end.map_or(check_interval, |end| end.min(check_interval));
         match self.messages.recv_timeout(timeout) {
             Ok(message) => Ok(Some(message)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(error) => Err(error),
+        }
+    }
+
+    fn check_directories(&self) -> Result<(), String> {
+        match self.watcher.lost_directory() {
+            Some(directory) => Err(format!("{directory:?} was removed or replaced, cannot watch it")),
+            None => Ok(()),
         }
     }
 
@@ -109,23 +129,29 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn inspect_event(&mut self, event: notify::Result<Event>) -> Result<Option<Change>, Box<dyn Error>> {
-        let event = match event {
-            Ok(event) => event,
+    fn inspect_event(&mut self, event: notify::Result<Event>) -> notify::Result<Option<Change>> {
+        let change = match event {
+            Ok(event) => self.watcher.process(&event)?,
             Err(error) => {
                 report::warning(&format!("watching: {error}"));
-                return Ok(None);
+                None
             }
         };
-        if let Some(directory) = self.watcher.lost_directory(&event) {
-            return Err(format!("{directory:?} was removed or replaced, cannot watch it").into());
+        Ok(change.filter(|change| !self.is_known_to_current_run(change)))
+    }
+
+    fn is_known_to_current_run(&self, change: &Change) -> bool {
+        match change {
+            Change::Path(path) => self.start_mark.is_later_than_change_of(path),
+            Change::Unknown => false,
         }
-        Ok(self.watcher.relevant_change(&event))
     }
 
     fn restart(&mut self) -> Result<Flow, Box<dyn Error>> {
+        self.check_directories()?;
         self.stop_run();
         self.debounce.clear();
+        self.start_mark = StartMark::place();
         if let Flow::Quit(exit_code) = self.discard_seen_changes()? {
             return Ok(Flow::Quit(exit_code));
         }

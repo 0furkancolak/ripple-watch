@@ -131,3 +131,15 @@ fn paths_outside_the_watched_directory_are_ignored() {
     let tree = Tree::new(&[("src/a", ""), ("b", "")]);
     assert!(tree.rules("src", &[]).is_ignored(&tree.path("b")));
 }
+
+#[test]
+fn only_the_lines_that_are_not_utf8_are_skipped() {
+    let tree = Tree::new(&[("a.log", ""), ("b.tmp", "")]);
+    let latin1 = b"\xef\xbb\xbf*.log\r\n# caf\xe9\ncaf\xe9\n*.tmp\n";
+    fs::write(tree.path(".gitignore"), latin1).unwrap();
+    let mut rules = tree.rules("", &[]);
+
+    assert!(rules.is_ignored(&tree.path("a.log")));
+    assert!(rules.is_ignored(&tree.path("b.tmp")));
+    assert!(!rules.is_ignored(&tree.path("c.txt")));
+}
