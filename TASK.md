@@ -1,4 +1,4 @@
-# file-watch
+# ripple-watch
 
 Dosya değişince komutu yeniden çalıştırır.
 
