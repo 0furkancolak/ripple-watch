@@ -27,11 +27,11 @@ Uzun seçeneklerde değer `--watch=src` biçiminde de yazılabilir.
 Bir Cargo projesinde `ripple-watch cargo run -q` çıktısı:
 
 ```text
-[ripple-watch] running cargo run -q
+[ripple-watch] running cargo
 Hello, world!
 [ripple-watch] command ended: exit status: 0
 [ripple-watch] changed "/home/ben/demo/src/main.rs"
-[ripple-watch] running cargo run -q
+[ripple-watch] running cargo
 Merhaba!
 [ripple-watch] command ended: exit status: 0
 ```
@@ -71,7 +71,7 @@ cargo test --locked
 - Komut, izlenen ve yok sayılmayan bir dosyaya her çalışmada yazıyorsa sürekli yeniden başlar. O dosyayı `-i` ile dışarıda bırakabilirsiniz.
 - `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
 - `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
-- Çalıştırılan komut argümanlarıyla birlikte ekrana yazılır. Parola gibi gizli değerleri argüman yerine ortam değişkeniyle verebilirsiniz.
+- Durum satırlarında yalnızca program adı görünür. Argümanlar gizli değer içerebileceği için yazılmaz.
 - Komut klavyeden girdi alamaz, stdin boştur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.
 - İzlenen dizin ya da üst dizinlerinden biri silinir, taşınır veya yenisiyle değiştirilirse program en geç yaklaşık bir saniyede hata verip çıkar.

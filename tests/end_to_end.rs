@@ -358,8 +358,18 @@ fn default_ignores_can_be_turned_off() {
 }
 
 #[test]
-fn the_whole_command_is_shown() {
-    let fixture = Fixture::new();
-    let watch = fixture.watch(&[], &["echo", "two words", "--flag=1", ""]);
-    watch.wait_for_output("running echo \"two words\" --flag=1 \"\"\n");
+fn arguments_never_appear_in_the_status_lines() {
+    const SECRET: &str = "made-up-secret";
+    for (program, status) in [("true", "command ended"), ("./missing", "cannot start")] {
+        let fixture = Fixture::new();
+        let mut watch = fixture.watch(&[], &[program, "--token", SECRET]);
+        watch.wait_for_output(&format!("running {program}\n"));
+        watch.wait_for_output(status);
+        fixture.write("a.txt", "");
+        watch.wait_for_output("changed");
+        watch.interrupt(libc::SIGINT);
+
+        let output = watch.output();
+        assert!(!output.contains(SECRET) && !output.contains("--token"), "{output}");
+    }
 }

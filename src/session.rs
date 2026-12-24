@@ -2,7 +2,6 @@
 
 use std::error::Error;
 use std::ffi::OsStr;
-use std::iter;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -177,7 +176,7 @@ impl Session<'_> {
 
     fn start_run(&mut self) {
         let program = &self.config.program;
-        report::info(&format!("running {}", describe_command(self.config)));
+        report::info(&format!("running {}", describe_program(program)));
         match Run::start(program, &self.config.arguments) {
             Ok(run) => self.run = Some(run),
             // The next change may bring the program back, for example a script or a build result.
@@ -215,17 +214,13 @@ impl Session<'_> {
     }
 }
 
-/// Quotes only what would be ambiguous or unsafe to print as it is.
-fn describe_command(config: &Config) -> String {
-    let words = iter::once(&config.program).chain(&config.arguments);
-    words.map(|word| describe_word(word)).collect::<Vec<_>>().join(" ")
-}
-
-fn describe_word(word: &OsStr) -> String {
+/// Quotes only what would be ambiguous or unsafe to print as it is. Meant for the program name:
+/// arguments may hold secrets and must not be printed.
+fn describe_program(program: &OsStr) -> String {
     let is_plain = |character: char| character.is_alphanumeric() || "-_=+./,:@%".contains(character);
-    match word.to_str() {
+    match program.to_str() {
         Some(text) if !text.is_empty() && text.chars().all(is_plain) => text.to_string(),
-        _ => format!("{word:?}"),
+        _ => format!("{program:?}"),
     }
 }
 
