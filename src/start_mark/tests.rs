@@ -2,10 +2,12 @@ use std::fs;
 
 use super::*;
 
+const WINDOW: Duration = Duration::from_secs(20);
+
 /// Keeps the timestamps of earlier changes clearly before the mark.
 fn place_mark_after_a_pause() -> StartMark {
     thread::sleep(TIMESTAMP_LAG);
-    StartMark::place()
+    StartMark::place(WINDOW)
 }
 
 #[test]

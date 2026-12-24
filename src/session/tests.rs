@@ -1,0 +1,98 @@
+//! Drives the session with a source of events that reports late, as FSEvents on macOS may do.
+
+use std::fs;
+use std::path::Path;
+
+use notify::{NullWatcher, RecommendedWatcher, RecursiveMode, Watcher};
+use tempfile::TempDir;
+
+use super::*;
+use crate::cli::{self, Request};
+
+/// Shorter than the delay, so that every report counts as a new change.
+const WINDOW: Duration = Duration::from_millis(100);
+const DELAY: Duration = Duration::from_millis(400);
+
+struct LateReports {
+    watched: TempDir,
+    outside: TempDir,
+}
+
+impl LateReports {
+    fn new() -> Self {
+        Self { watched: tempfile::tempdir().unwrap(), outside: tempfile::tempdir().unwrap() }
+    }
+
+    fn log(&self) -> PathBuf {
+        self.outside.path().join("log")
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(self.log()).unwrap_or_default().lines().count()
+    }
+
+    /// Watches for `duration` while `script` runs on every change and `user` does its part.
+    fn watch(&self, script: &str, duration: Duration, user: impl FnOnce(&Path) + Send) {
+        let script = script.replace("$LOG", self.log().to_str().unwrap());
+        let config = self.config(&script);
+        let (sender, messages) = mpsc::channel();
+        let backend = Box::new(NullWatcher);
+        let watcher = FileWatcher::with_backend(&config.paths, &[], backend).unwrap();
+        let _source = report_late(self.watched.path(), sender.clone());
+        thread::scope(|scope| {
+            scope.spawn(|| user(self.watched.path()));
+            scope.spawn(move || {
+                thread::sleep(duration);
+                sender.send(Message::Quit(0)).unwrap();
+            });
+            assert_eq!(Session::new(&config, messages, watcher, WINDOW).run().unwrap(), 0);
+        });
+    }
+
+    fn config(&self, script: &str) -> Config {
+        let directory = self.watched.path().to_str().unwrap();
+        let words = ["--debounce", "20", "-w", directory, "sh", "-c", script];
+        match cli::parse(words.map(Into::into)) {
+            Ok(Request::Watch(config)) => config,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+fn report_late(directory: &Path, sender: Sender<Message>) -> RecommendedWatcher {
+    let (delayed, events) = mpsc::channel::<(Instant, notify::Result<Event>)>();
+    thread::spawn(move || {
+        for (due, event) in events {
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            let _ = sender.send(Message::File(event));
+        }
+    });
+    let mut source = notify::recommended_watcher(move |event| {
+        let _ = delayed.send((Instant::now() + DELAY, event));
+    })
+    .unwrap();
+    source.watch(directory, RecursiveMode::Recursive).unwrap();
+    source
+}
+
+#[test]
+fn a_loop_through_late_reports_is_slowed_down() {
+    let fixture = LateReports::new();
+    let state = fixture.watched.path().join("state");
+    let script = format!("echo run >> $LOG; date +%N > '{}'", state.display());
+    fixture.watch(&script, Duration::from_secs(6), |_| {});
+
+    // Without a slowdown there would be about a dozen.
+    let runs = fixture.runs();
+    assert!((5..=8).contains(&runs), "{runs} runs");
+}
+
+#[test]
+fn a_late_report_of_a_user_change_still_starts_a_run() {
+    let fixture = LateReports::new();
+    fixture.watch("echo run >> $LOG", Duration::from_secs(2), |directory| {
+        thread::sleep(Duration::from_millis(500));
+        fs::write(directory.join("a.txt"), "").unwrap();
+    });
+    assert_eq!(fixture.runs(), 2);
+}

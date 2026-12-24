@@ -6,19 +6,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use notify::event::ModifyKind;
-use notify::{ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{ErrorKind, Event, EventKind, RecursiveMode, Watcher};
 
 use crate::ignore_rules::{IGNORE_FILE, IgnoreRules};
 use crate::report;
 
-pub fn watch(backend: &mut RecommendedWatcher, top: &Path, rules: &mut IgnoreRules) -> notify::Result<()> {
+pub fn watch(backend: &mut dyn Watcher, top: &Path, rules: &mut IgnoreRules) -> notify::Result<()> {
     backend.watch(top, RecursiveMode::NonRecursive)?;
     watch_below(backend, top, rules)
 }
 
 /// Registers directories that an event brought into the tree.
 pub fn follow(
-    backend: &mut RecommendedWatcher,
+    backend: &mut dyn Watcher,
     top: &Path,
     rules: &mut IgnoreRules,
     event: &Event,
@@ -45,11 +45,7 @@ fn may_add_directory(kind: EventKind) -> bool {
     matches!(kind, EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)))
 }
 
-fn watch_below(
-    backend: &mut RecommendedWatcher,
-    directory: &Path,
-    rules: &mut IgnoreRules,
-) -> notify::Result<()> {
+fn watch_below(backend: &mut dyn Watcher, directory: &Path, rules: &mut IgnoreRules) -> notify::Result<()> {
     let mut pending = vec![directory.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for child in child_directories(&directory) {
@@ -62,7 +58,7 @@ fn watch_below(
 }
 
 /// Returns false for a directory that cannot be watched but should not stop the program.
-fn try_watch(backend: &mut RecommendedWatcher, directory: &Path) -> notify::Result<bool> {
+fn try_watch(backend: &mut dyn Watcher, directory: &Path) -> notify::Result<bool> {
     let Err(error) = backend.watch(directory, RecursiveMode::NonRecursive) else {
         return Ok(true);
     };

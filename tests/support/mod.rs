@@ -66,6 +66,7 @@ impl Fixture {
             .args(options)
             .args(command)
             .current_dir(self.watched.path())
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(File::create(&output).unwrap())
             .spawn()
@@ -85,6 +86,10 @@ impl Fixture {
     pub fn wait_for_runs(&self, count: usize) -> Vec<String> {
         wait_until(&format!("{count} runs"), || self.runs().len() >= count);
         self.runs()
+    }
+
+    pub fn wait_for_run(&self, line: &str) {
+        wait_until(&format!("run {line:?}"), || self.runs().iter().any(|run| run == line));
     }
 
     pub fn assert_no_more_runs(&self, count: usize) {

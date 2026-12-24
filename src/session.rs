@@ -1,31 +1,39 @@
-//! The main loop: waits for changes and replaces the running command.
+//! The main loop: waits for changes and decides when the command runs again.
 
 use std::error::Error;
-use std::ffi::OsStr;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use notify::Event;
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::cli::Config;
 use crate::debounce::Debounce;
-use crate::process::{Run, StopOutcome};
+use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
 use crate::report;
-use crate::start_mark::StartMark;
+use crate::runner::Runner;
+use crate::suggestion;
 use crate::watcher::{Change, FileWatcher};
 
-/// How often a running command is checked for its end.
+#[cfg(test)]
+mod tests;
+
+/// How often a running command is checked, for background processes that end without a signal.
 const RUN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How often the watched directories are checked for having been moved away.
 const DIRECTORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// Later events are always trusted, so that a file server with a slow clock does no lasting harm.
+const LATE_EVENT_WINDOW: Duration = Duration::from_secs(2);
 /// Shells report a process ended by signal N as 128 + N.
 const SIGNAL_EXIT_BASE: u8 = 128;
 
 enum Message {
     File(notify::Result<Event>),
+    /// Only wakes the loop, which then looks at the command.
+    ChildEnded,
     Quit(u8),
 }
 
@@ -36,12 +44,13 @@ enum Flow {
 }
 
 struct Session<'a> {
-    config: &'a Config,
     messages: Receiver<Message>,
     watcher: FileWatcher,
     debounce: Debounce,
-    start_mark: StartMark,
-    run: Option<Run>,
+    loop_guard: LoopGuard,
+    /// Set while the next run is held back because of a suspected loop.
+    paused_until: Option<Instant>,
+    runner: Runner<'a>,
 }
 
 /// Watches until a signal arrives and returns the exit code for it.
@@ -52,25 +61,18 @@ pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
         // The receiver is only gone while the program is ending.
         let _ = sender.send(Message::File(event));
     })?;
-    let mut session = Session {
-        config,
-        messages,
-        watcher,
-        debounce: Debounce::new(config.debounce),
-        start_mark: StartMark::place(),
-        run: None,
-    };
-    let result = session.watch();
-    session.stop_run();
-    result
+    Session::new(config, messages, watcher, LATE_EVENT_WINDOW).run()
 }
 
 fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
-    let mut signals = Signals::new([SIGINT, SIGQUIT, SIGTERM, SIGHUP])?;
+    let mut signals = Signals::new([SIGCHLD, SIGINT, SIGQUIT, SIGTERM, SIGHUP])?;
     thread::spawn(move || {
         for signal in signals.forever() {
-            let exit_code = SIGNAL_EXIT_BASE.saturating_add(signal as u8);
-            if sender.send(Message::Quit(exit_code)).is_err() {
+            let message = match signal {
+                SIGCHLD => Message::ChildEnded,
+                _ => Message::Quit(SIGNAL_EXIT_BASE.saturating_add(signal as u8)),
+            };
+            if sender.send(message).is_err() {
                 return;
             }
         }
@@ -78,38 +80,108 @@ fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
     Ok(())
 }
 
-impl Session<'_> {
-    fn watch(&mut self) -> Result<u8, Box<dyn Error>> {
-        if let Flow::Quit(exit_code) = self.restart()? {
-            return Ok(exit_code);
-        }
-        loop {
-            match self.next_message()? {
-                Some(Message::Quit(exit_code)) => return Ok(exit_code),
-                Some(Message::File(event)) => self.handle_event(event)?,
-                None => self.check_directories()?,
-            }
-            self.check_run();
-            let is_settled = self.debounce.remaining(Instant::now()) == Some(Duration::ZERO);
-            if is_settled && let Flow::Quit(exit_code) = self.restart()? {
-                return Ok(exit_code);
-            }
+impl<'a> Session<'a> {
+    fn new(
+        config: &'a Config,
+        messages: Receiver<Message>,
+        watcher: FileWatcher,
+        late_event_window: Duration,
+    ) -> Self {
+        Self {
+            messages,
+            watcher,
+            debounce: Debounce::new(config.debounce),
+            loop_guard: LoopGuard::default(),
+            paused_until: None,
+            runner: Runner::new(config, late_event_window),
         }
     }
 
-    /// Waits for a message until there is something else to check.
+    fn run(mut self) -> Result<u8, Box<dyn Error>> {
+        let result = self.watch();
+        self.runner.stop();
+        result
+    }
+
+    fn watch(&mut self) -> Result<u8, Box<dyn Error>> {
+        let mut flow = self.start_run()?;
+        loop {
+            if let Flow::Quit(exit_code) = flow {
+                return Ok(exit_code);
+            }
+            match self.next_message()? {
+                Some(Message::Quit(exit_code)) => return Ok(exit_code),
+                Some(Message::File(event)) => self.handle_event(event)?,
+                Some(Message::ChildEnded) => {}
+                None => self.check_directories()?,
+            }
+            self.runner.check();
+            flow = self.advance()?;
+        }
+    }
+
+    /// Waits for a message until there is something else to do.
     fn next_message(&self) -> Result<Option<Message>, RecvTimeoutError> {
-        let check_interval = match self.run {
-            Some(_) => RUN_POLL_INTERVAL,
-            None => DIRECTORY_CHECK_INTERVAL,
-        };
-        let debounce_end = self.debounce.remaining(Instant::now());
-        let timeout = debounce_end.map_or(check_interval, |end| end.min(check_interval));
+        let check_interval =
+            if self.runner.is_active() { RUN_POLL_INTERVAL } else { DIRECTORY_CHECK_INTERVAL };
+        let timeout = self.time_until_next_step().map_or(check_interval, |time| time.min(check_interval));
         match self.messages.recv_timeout(timeout) {
             Ok(message) => Ok(Some(message)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn time_until_next_step(&self) -> Option<Duration> {
+        let now = Instant::now();
+        match self.paused_until {
+            Some(end) => Some(end.saturating_duration_since(now)),
+            None => self.debounce.remaining(now),
+        }
+    }
+
+    /// Takes the step that is due, if any.
+    fn advance(&mut self) -> Result<Flow, Box<dyn Error>> {
+        if self.time_until_next_step() != Some(Duration::ZERO) {
+            return Ok(Flow::Continue);
+        }
+        self.check_directories()?;
+        if self.paused_until.is_some() {
+            return self.start_run();
+        }
+        self.runner.stop();
+        match self.loop_guard.finish_round() {
+            None => self.start_run(),
+            Some(slowdown) => {
+                self.pause(&slowdown);
+                Ok(Flow::Continue)
+            }
+        }
+    }
+
+    fn pause(&mut self, slowdown: &Slowdown) {
+        // A mere suspicion is not worth alarming a user who may just be saving often.
+        if slowdown.certainty == Certainty::Confirmed {
+            report::warning(&self.describe_loop(slowdown));
+        }
+        self.debounce.clear();
+        self.paused_until = Some(Instant::now() + slowdown.pause);
+    }
+
+    fn describe_loop(&self, slowdown: &Slowdown) -> String {
+        let (problem, advice) = match &slowdown.cause {
+            Cause::SamePath(path) => {
+                let pattern = suggestion::ignore_argument_for(path, self.watcher.base())
+                    .unwrap_or_else(|| "-i PATTERN".into());
+                (format!("changes {path:?}"), pattern)
+            }
+            Cause::ChangingPaths(path) => (format!("changes files such as {path:?}"), "-i PATTERN".into()),
+        };
+        let seconds = slowdown.pause.as_secs();
+        format!(
+            "the command {problem} on every run, which starts it again. \
+             You can ignore this with {advice}; next run in {seconds}s"
+        )
     }
 
     fn check_directories(&self) -> Result<(), String> {
@@ -123,11 +195,28 @@ impl Session<'_> {
         let Some(change) = self.inspect_event(event)? else {
             return Ok(());
         };
+        let changed_by_command = match &change {
+            Change::Path(path) => self.runner.was_active_at_change_of(path).then(|| path.clone()),
+            Change::Unknown => None,
+        };
+        match changed_by_command {
+            // The run after the pause sees it anyway.
+            Some(_) if self.paused_until.is_some() => return Ok(()),
+            Some(path) => self.record_disturbance(path),
+            None => {
+                self.loop_guard.reset();
+                self.paused_until = None;
+            }
+        }
         if !self.debounce.is_pending() {
             report_change(&change);
         }
         self.debounce.record(Instant::now());
         Ok(())
+    }
+
+    fn record_disturbance(&mut self, path: PathBuf) {
+        self.loop_guard.record(&path, self.runner.time_since_start());
     }
 
     fn inspect_event(&mut self, event: notify::Result<Event>) -> notify::Result<Option<Change>> {
@@ -138,25 +227,20 @@ impl Session<'_> {
                 None
             }
         };
-        Ok(change.filter(|change| !self.is_known_to_current_run(change)))
+        Ok(change.filter(|change| match change {
+            Change::Path(path) => !self.runner.has_seen(path),
+            Change::Unknown => true,
+        }))
     }
 
-    fn is_known_to_current_run(&self, change: &Change) -> bool {
-        match change {
-            Change::Path(path) => self.start_mark.is_later_than_change_of(path),
-            Change::Unknown => false,
-        }
-    }
-
-    fn restart(&mut self) -> Result<Flow, Box<dyn Error>> {
-        self.check_directories()?;
-        self.stop_run();
+    fn start_run(&mut self) -> Result<Flow, Box<dyn Error>> {
         self.debounce.clear();
-        self.start_mark = StartMark::place();
+        self.paused_until = None;
+        self.runner.prepare_start();
         if let Flow::Quit(exit_code) = self.discard_seen_changes()? {
             return Ok(Flow::Quit(exit_code));
         }
-        self.start_run();
+        self.runner.start();
         Ok(Flow::Continue)
     }
 
@@ -166,61 +250,13 @@ impl Session<'_> {
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::Quit(exit_code) => return Ok(Flow::Quit(exit_code)),
+                Message::ChildEnded => {}
                 Message::File(event) => {
                     self.inspect_event(event)?;
                 }
             }
         }
         Ok(Flow::Continue)
-    }
-
-    fn start_run(&mut self) {
-        let program = &self.config.program;
-        report::info(&format!("running {}", describe_program(program)));
-        match Run::start(program, &self.config.arguments) {
-            Ok(run) => self.run = Some(run),
-            // The next change may bring the program back, for example a script or a build result.
-            Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
-        }
-    }
-
-    fn check_run(&mut self) {
-        let Some(run) = &mut self.run else {
-            return;
-        };
-        match run.take_exit_status() {
-            Ok(Some(status)) => report::info(&format!("command ended: {status}")),
-            Ok(None) => {}
-            Err(error) => report::warning(&format!("cannot read the exit status: {error}")),
-        }
-        if run.is_gone() {
-            self.run = None;
-        }
-    }
-
-    fn stop_run(&mut self) {
-        // Reports the status of a command that has just ended on its own.
-        self.check_run();
-        let Some(run) = self.run.take() else {
-            return;
-        };
-        match run.stop(self.config.grace) {
-            StopOutcome::Terminated => report::info("previous run stopped"),
-            StopOutcome::Killed => report::info("previous run killed after the grace period"),
-            StopOutcome::Survived => {
-                report::warning("some processes of the previous run could not be stopped");
-            }
-        }
-    }
-}
-
-/// Quotes only what would be ambiguous or unsafe to print as it is. Meant for the program name:
-/// arguments may hold secrets and must not be printed.
-fn describe_program(program: &OsStr) -> String {
-    let is_plain = |character: char| character.is_alphanumeric() || "-_=+./,:@%".contains(character);
-    match program.to_str() {
-        Some(text) if !text.is_empty() && text.chars().all(is_plain) => text.to_string(),
-        _ => format!("{program:?}"),
     }
 }
 

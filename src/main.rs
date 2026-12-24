@@ -1,10 +1,13 @@
 mod cli;
 mod debounce;
 mod ignore_rules;
+mod loop_guard;
 mod process;
 mod report;
+mod runner;
 mod session;
 mod start_mark;
+mod suggestion;
 mod watcher;
 
 use std::io::Write;

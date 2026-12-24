@@ -25,7 +25,9 @@ use recursive as tree;
 mod tests;
 
 pub struct FileWatcher {
-    backend: RecommendedWatcher,
+    backend: Box<dyn Watcher>,
+    /// Patterns from the command line are relative to it.
+    base: PathBuf,
     roots: Vec<Root>,
 }
 
@@ -65,6 +67,16 @@ impl FileWatcher {
         ignore_patterns: &[String],
         handler: impl EventHandler,
     ) -> Result<Self, Box<dyn Error>> {
+        // FSEvents on macOS does not follow links either.
+        let config = Config::default().with_follow_symlinks(false);
+        Self::with_backend(paths, ignore_patterns, Box::new(RecommendedWatcher::new(handler, config)?))
+    }
+
+    pub fn with_backend(
+        paths: &[PathBuf],
+        ignore_patterns: &[String],
+        mut backend: Box<dyn Watcher>,
+    ) -> Result<Self, Box<dyn Error>> {
         let base = std::env::current_dir()?.canonicalize()?;
         let extra = ignore_rules::compile_patterns(ignore_patterns, &base)
             .map_err(|error| format!("invalid ignore pattern: {error}"))?;
@@ -75,14 +87,15 @@ impl FileWatcher {
         // The last mode registered for a directory wins, and a tree must stay recursive.
         roots.sort_by_key(|root| matches!(root.target, Target::Tree(_)));
 
-        // FSEvents on macOS does not follow links either.
-        let config = Config::default().with_follow_symlinks(false);
-        let mut backend = RecommendedWatcher::new(handler, config)?;
         for root in &mut roots {
-            root.register(&mut backend)
+            root.register(&mut *backend)
                 .map_err(|error| format!("cannot watch {:?}: {error}", root.directory))?;
         }
-        Ok(Self { backend, roots })
+        Ok(Self { backend, base, roots })
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
     }
 
     /// Keeps the watch complete and tells whether the event is a change that matters.
@@ -92,7 +105,7 @@ impl FileWatcher {
             return Ok(None);
         }
         for root in &mut self.roots {
-            root.follow(&mut self.backend, event)?;
+            root.follow(&mut *self.backend, event)?;
         }
         if event.need_rescan() {
             return Ok(Some(Change::Unknown));
@@ -123,14 +136,14 @@ impl Root {
         Ok(Self { identity: Identity::of(&directory)?, directory, target })
     }
 
-    fn register(&mut self, backend: &mut RecommendedWatcher) -> notify::Result<()> {
+    fn register(&mut self, backend: &mut dyn Watcher) -> notify::Result<()> {
         match &mut self.target {
             Target::File(_) => backend.watch(&self.directory, RecursiveMode::NonRecursive),
             Target::Tree(rules) => tree::watch(backend, &self.directory, rules),
         }
     }
 
-    fn follow(&mut self, backend: &mut RecommendedWatcher, event: &Event) -> notify::Result<()> {
+    fn follow(&mut self, backend: &mut dyn Watcher, event: &Event) -> notify::Result<()> {
         match &mut self.target {
             Target::File(_) => Ok(()),
             Target::Tree(rules) => tree::follow(backend, &self.directory, rules, event),

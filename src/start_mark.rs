@@ -15,8 +15,6 @@ mod tests;
 
 /// File timestamps may lag behind the clock by one kernel tick, 10 ms at most.
 const TIMESTAMP_LAG: Duration = Duration::from_millis(20);
-/// Later events are always trusted, so that a file server with a slow clock does no lasting harm.
-const LATE_EVENT_WINDOW: Duration = Duration::from_secs(2);
 
 pub struct StartMark {
     time: SystemTime,
@@ -25,9 +23,9 @@ pub struct StartMark {
 
 impl StartMark {
     /// Call right before starting a run. The pause guarantees that every change made after it
-    /// carries a timestamp later than the mark.
-    pub fn place() -> Self {
-        let mark = Self { time: SystemTime::now(), trusted_from: Instant::now() + LATE_EVENT_WINDOW };
+    /// carries a timestamp later than the mark. Events that arrive after `window` are not judged.
+    pub fn place(window: Duration) -> Self {
+        let mark = Self { time: SystemTime::now(), trusted_from: Instant::now() + window };
         thread::sleep(TIMESTAMP_LAG);
         mark
     }
@@ -41,7 +39,7 @@ impl StartMark {
 
 /// When the path was changed or, if it is gone, when something was last removed around it.
 /// `None` means unknown.
-fn change_time(path: &Path) -> Option<SystemTime> {
+pub fn change_time(path: &Path) -> Option<SystemTime> {
     match path.symlink_metadata() {
         Ok(metadata) => status_change_time(&metadata),
         Err(error) if is_missing(&error) => {

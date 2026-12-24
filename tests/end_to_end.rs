@@ -3,7 +3,8 @@
 mod support;
 
 use std::fs;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use support::{Fixture, is_running, run_with_closed_stdout};
 
@@ -145,7 +146,7 @@ fn a_signal_during_the_grace_period_prevents_the_next_run() {
 
     fixture.write("a.txt", "");
     watch.wait_for_output("changed");
-    std::thread::sleep(Duration::from_millis(500));
+    thread::sleep(Duration::from_millis(500));
     assert_eq!(watch.interrupt(libc::SIGINT), Some(130));
     assert_eq!(fixture.runs().len(), 1);
 }
@@ -375,4 +376,71 @@ fn arguments_never_appear_in_the_status_lines() {
         let output = watch.output();
         assert!(!output.contains(SECRET) && !output.contains("--token"), "{output}");
     }
+}
+
+/// Runs that an unprotected loop exceeds many times over in the same period.
+const MAX_RUNS_OF_A_SLOWED_LOOP: usize = 9;
+
+#[test]
+fn a_command_that_changes_a_watched_file_is_slowed_down() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo run >> $LOG; date +%N > 'state [1].txt'");
+    let watch = fixture.watch(&[], &["sh", "-c", &script]);
+    watch.wait_for_output("changes \"");
+    let output = watch.output();
+    assert!(output.contains("state [1].txt"), "{output}");
+    assert!(output.contains(r"-i '/state \[1\].txt'"), "{output}");
+
+    thread::sleep(Duration::from_secs(2));
+    let runs = fixture.runs().len();
+    assert!(runs <= MAX_RUNS_OF_A_SLOWED_LOOP, "{runs} runs");
+}
+
+#[test]
+fn the_suggested_pattern_ends_the_loop() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo run >> $LOG; date +%N > 'state [1].txt'");
+    let _watch = fixture.watch(&["-i", r"/state \[1\].txt"], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+    fixture.assert_no_more_runs(1);
+}
+
+#[test]
+fn a_loop_through_ever_new_files_is_slowed_down() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo run >> $LOG; touch out-$(date +%s%N)");
+    let watch = fixture.watch(&[], &["sh", "-c", &script]);
+    watch.wait_for_output("changes files such as");
+}
+
+#[test]
+fn a_user_edit_runs_at_once_while_a_loop_is_slowed_down() {
+    let fixture = Fixture::new();
+    let script = fixture.script("cat input >> $LOG; date +%N > state");
+    fixture.write("input", "old\n");
+    let watch = fixture.watch(&[], &["sh", "-c", &script]);
+    watch.wait_for_output("next run in 4s");
+
+    let edited = Instant::now();
+    fixture.write("input", "new\n");
+    fixture.wait_for_run("new");
+    assert!(edited.elapsed() < Duration::from_secs(2), "{:?}", edited.elapsed());
+}
+
+#[test]
+fn a_user_who_saves_all_the_time_is_not_slowed_down() {
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "0\n");
+    let script = fixture.script("cat a.txt >> $LOG; exec sleep 60");
+    let watch = fixture.watch(&[], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+
+    for number in 1..=20 {
+        thread::sleep(Duration::from_millis(300));
+        fixture.write("a.txt", &format!("{number}\n"));
+    }
+    fixture.wait_for_run("20");
+    let runs = fixture.runs().len();
+    assert!(runs >= 15, "{runs} runs");
+    assert!(!watch.output().contains("next run in"), "{}", watch.output());
 }
