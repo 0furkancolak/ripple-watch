@@ -7,9 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use ignore::gitignore::Gitignore;
-use notify::{Config, Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::cli;
 use crate::ignore_rules::{self, IgnoreRules};
+
+mod extensions;
+use extensions::Extensions;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -24,10 +28,18 @@ use recursive as tree;
 #[cfg(test)]
 mod tests;
 
-pub struct FileWatcher {
-    backend: Box<dyn Watcher>,
+/// What to watch, in a form that does not depend on the current directory.
+pub struct Selection {
     /// Patterns from the command line are relative to it.
     base: PathBuf,
+    paths: Vec<PathBuf>,
+    ignored: Gitignore,
+    extensions: Extensions,
+}
+
+pub struct FileWatcher {
+    backend: Box<dyn Watcher>,
+    extensions: Extensions,
     roots: Vec<Root>,
 }
 
@@ -61,28 +73,35 @@ pub enum Change {
     Unknown,
 }
 
-impl FileWatcher {
-    pub fn start(
-        paths: &[PathBuf],
-        ignore_patterns: &[String],
-        handler: impl EventHandler,
-    ) -> Result<Self, Box<dyn Error>> {
-        // FSEvents on macOS does not follow links either.
-        let config = Config::default().with_follow_symlinks(false);
-        Self::with_backend(paths, ignore_patterns, Box::new(RecommendedWatcher::new(handler, config)?))
+impl Selection {
+    pub fn new(config: &cli::Config) -> Result<Self, Box<dyn Error>> {
+        let base = std::env::current_dir()?.canonicalize()?;
+        let ignored = ignore_rules::compile_patterns(&config.all_ignore_patterns(), &base)
+            .map_err(|error| format!("invalid ignore pattern: {error}"))?;
+        let paths = config.paths.iter().map(|path| base.join(path)).collect();
+        Ok(Self { base, paths, ignored, extensions: Extensions::new(&config.extensions) })
     }
 
-    pub fn with_backend(
-        paths: &[PathBuf],
-        ignore_patterns: &[String],
-        mut backend: Box<dyn Watcher>,
-    ) -> Result<Self, Box<dyn Error>> {
-        let base = std::env::current_dir()?.canonicalize()?;
-        let extra = ignore_rules::compile_patterns(ignore_patterns, &base)
-            .map_err(|error| format!("invalid ignore pattern: {error}"))?;
-        let mut roots = paths
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+}
+
+/// Connects to the operating system's notifications.
+pub fn native_backend(handler: impl EventHandler) -> notify::Result<Box<dyn Watcher>> {
+    // FSEvents on macOS does not follow links either.
+    let config = notify::Config::default().with_follow_symlinks(false);
+    Ok(Box::new(RecommendedWatcher::new(handler, config)?))
+}
+
+impl FileWatcher {
+    pub fn start(selection: &Selection, mut backend: Box<dyn Watcher>) -> Result<Self, Box<dyn Error>> {
+        let mut roots = selection
+            .paths
             .iter()
-            .map(|path| Root::new(path, &extra).map_err(|error| format!("cannot watch {path:?}: {error}")))
+            .map(|path| {
+                Root::new(path, &selection.ignored).map_err(|error| format!("cannot watch {path:?}: {error}"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // The last mode registered for a directory wins, and a tree must stay recursive.
         roots.sort_by_key(|root| matches!(root.target, Target::Tree(_)));
@@ -91,11 +110,7 @@ impl FileWatcher {
             root.register(&mut *backend)
                 .map_err(|error| format!("cannot watch {:?}: {error}", root.directory))?;
         }
-        Ok(Self { backend, base, roots })
-    }
-
-    pub fn base(&self) -> &Path {
-        &self.base
+        Ok(Self { backend, extensions: selection.extensions.clone(), roots })
     }
 
     /// Keeps the watch complete and tells whether the event is a change that matters.
@@ -110,7 +125,10 @@ impl FileWatcher {
         if event.need_rescan() {
             return Ok(Some(Change::Unknown));
         }
-        let changed = event.paths.iter().find(|path| self.roots.iter_mut().any(|root| root.covers(path)));
+        let changed = event
+            .paths
+            .iter()
+            .find(|path| self.roots.iter_mut().any(|root| root.covers(path, event.kind, &self.extensions)));
         Ok(changed.map(|path| Change::Path(path.clone())))
     }
 
@@ -150,10 +168,12 @@ impl Root {
         }
     }
 
-    fn covers(&mut self, path: &Path) -> bool {
+    fn covers(&mut self, path: &Path, kind: EventKind, extensions: &Extensions) -> bool {
         match &mut self.target {
             Target::File(file) => path == file,
-            Target::Tree(rules) => path != self.directory && !rules.is_ignored(path),
+            Target::Tree(rules) => {
+                path != self.directory && !rules.is_ignored(path) && extensions.cover(path, kind, rules)
+            }
         }
     }
 

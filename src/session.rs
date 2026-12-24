@@ -10,13 +10,13 @@ use notify::Event;
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-use crate::cli::Config;
+use crate::cli::{Config, OnBusy};
 use crate::debounce::Debounce;
 use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
 use crate::report;
 use crate::runner::Runner;
 use crate::suggestion;
-use crate::watcher::{Change, FileWatcher};
+use crate::watcher::{self, Change, FileWatcher, Selection};
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +44,8 @@ enum Flow {
 }
 
 struct Session<'a> {
+    config: &'a Config,
+    selection: Selection,
     messages: Receiver<Message>,
     watcher: FileWatcher,
     debounce: Debounce,
@@ -57,11 +59,13 @@ struct Session<'a> {
 pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
     let (sender, messages) = mpsc::channel();
     forward_signals(sender.clone())?;
-    let watcher = FileWatcher::start(&config.paths, &config.all_ignore_patterns(), move |event| {
+    let selection = Selection::new(config)?;
+    let backend = watcher::native_backend(move |event| {
         // The receiver is only gone while the program is ending.
         let _ = sender.send(Message::File(event));
     })?;
-    Session::new(config, messages, watcher, LATE_EVENT_WINDOW).run()
+    let watcher = FileWatcher::start(&selection, backend)?;
+    Session::new(config, selection, messages, watcher, LATE_EVENT_WINDOW).run()
 }
 
 fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
@@ -83,11 +87,14 @@ fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
 impl<'a> Session<'a> {
     fn new(
         config: &'a Config,
+        selection: Selection,
         messages: Receiver<Message>,
         watcher: FileWatcher,
         late_event_window: Duration,
     ) -> Self {
         Self {
+            config,
+            selection,
             messages,
             watcher,
             debounce: Debounce::new(config.debounce),
@@ -104,7 +111,7 @@ impl<'a> Session<'a> {
     }
 
     fn watch(&mut self) -> Result<u8, Box<dyn Error>> {
-        let mut flow = self.start_run()?;
+        let mut flow = self.start_first_run()?;
         loop {
             if let Flow::Quit(exit_code) = flow {
                 return Ok(exit_code);
@@ -118,6 +125,14 @@ impl<'a> Session<'a> {
             self.runner.check();
             flow = self.advance()?;
         }
+    }
+
+    fn start_first_run(&mut self) -> Result<Flow, Box<dyn Error>> {
+        if self.config.postpone {
+            report::info("waiting for a change");
+            return Ok(Flow::Continue);
+        }
+        self.start_run()
     }
 
     /// Waits for a message until there is something else to do.
@@ -136,6 +151,8 @@ impl<'a> Session<'a> {
         let now = Instant::now();
         match self.paused_until {
             Some(end) => Some(end.saturating_duration_since(now)),
+            // The end of the command wakes the loop.
+            None if self.config.on_busy == OnBusy::Queue && self.runner.is_busy() => None,
             None => self.debounce.remaining(now),
         }
     }
@@ -171,7 +188,7 @@ impl<'a> Session<'a> {
     fn describe_loop(&self, slowdown: &Slowdown) -> String {
         let (problem, advice) = match &slowdown.cause {
             Cause::SamePath(path) => {
-                let pattern = suggestion::ignore_argument_for(path, self.watcher.base())
+                let pattern = suggestion::ignore_argument_for(path, self.selection.base())
                     .unwrap_or_else(|| "-i PATTERN".into());
                 (format!("changes {path:?}"), pattern)
             }
@@ -195,6 +212,9 @@ impl<'a> Session<'a> {
         let Some(change) = self.inspect_event(event)? else {
             return Ok(());
         };
+        if self.config.on_busy == OnBusy::Ignore && self.happened_while_busy(&change) {
+            return Ok(());
+        }
         let changed_by_command = match &change {
             Change::Path(path) => self.runner.was_active_at_change_of(path).then(|| path.clone()),
             Change::Unknown => None,
@@ -213,6 +233,13 @@ impl<'a> Session<'a> {
         }
         self.debounce.record(Instant::now());
         Ok(())
+    }
+
+    fn happened_while_busy(&self, change: &Change) -> bool {
+        match change {
+            Change::Path(path) => self.runner.was_busy_at_change_of(path),
+            Change::Unknown => self.runner.is_busy(),
+        }
     }
 
     fn record_disturbance(&mut self, path: PathBuf) {

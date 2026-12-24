@@ -117,3 +117,23 @@ fn own_patterns_come_after_the_defaults() {
 fn the_version_names_the_program() {
     assert!(VERSION.starts_with("ripple-watch "));
 }
+
+#[test]
+fn behaviour_options_are_read() {
+    let config = parse_config(&["make"]);
+    assert_eq!(config.on_busy, OnBusy::Restart);
+    assert!(!config.clear && !config.postpone && config.extensions.is_empty());
+
+    let config =
+        parse_config(&["--on-busy=queue", "--clear", "--postpone", "--exts=rs,.toml", "--exts", "c", "make"]);
+    assert_eq!(config.on_busy, OnBusy::Queue);
+    assert!(config.clear && config.postpone);
+    assert_eq!(config.extensions, ["rs", "toml", "c"]);
+}
+
+#[test]
+fn invalid_behaviour_options_are_rejected() {
+    for option in ["--on-busy=wait", "--exts=", "--exts=rs,", "--exts=a/b", "--exts=.", "--clear=yes"] {
+        assert!(parse_words(&[option, "make"]).is_err(), "{option:?} was accepted");
+    }
+}

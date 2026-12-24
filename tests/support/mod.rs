@@ -1,7 +1,10 @@
 use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::ptr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,6 +25,13 @@ pub struct Fixture {
 pub struct Watch {
     program: Child,
     output: PathBuf,
+}
+
+/// The program with the other end of its terminal.
+pub struct Terminal {
+    pub watch: Watch,
+    controller: File,
+    screen: Vec<u8>,
 }
 
 impl Fixture {
@@ -61,13 +71,31 @@ impl Fixture {
     }
 
     pub fn watch(&self, options: &[&str], command: &[&str]) -> Watch {
+        self.start(options, command, Stdio::null(), Stdio::null())
+    }
+
+    pub fn watch_with_piped_stdout(&self, options: &[&str], command: &[&str]) -> (Watch, ChildStdout) {
+        let mut watch = self.start(options, command, Stdio::null(), Stdio::piped());
+        let stdout = watch.program.stdout.take().unwrap();
+        (watch, stdout)
+    }
+
+    /// Runs the program with a terminal as stdin and stdout.
+    pub fn watch_in_terminal(&self, options: &[&str], command: &[&str]) -> Terminal {
+        let (controller, terminal) = open_terminal();
+        let stdin = terminal.try_clone().unwrap();
+        let watch = self.start(options, command, stdin.into(), terminal.into());
+        Terminal { watch, controller, screen: Vec::new() }
+    }
+
+    fn start(&self, options: &[&str], command: &[&str], stdin: Stdio, stdout: Stdio) -> Watch {
         let output = self.outside.path().join("output");
         let program = Command::new(env!("CARGO_BIN_EXE_ripple-watch"))
             .args(options)
             .args(command)
             .current_dir(self.watched.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdin(stdin)
+            .stdout(stdout)
             .stderr(File::create(&output).unwrap())
             .spawn()
             .unwrap();
@@ -132,6 +160,50 @@ impl Watch {
     fn send(&self, signal: i32) {
         // SAFETY: kill takes plain integers and the child has not been waited for yet.
         unsafe { libc::kill(self.program.id() as i32, signal) };
+    }
+}
+
+impl Terminal {
+    pub fn type_text(&mut self, text: &str) {
+        self.controller.write_all(text.as_bytes()).unwrap();
+    }
+
+    pub fn screen(&self) -> String {
+        String::from_utf8_lossy(&self.screen).into_owned()
+    }
+
+    pub fn wait_for_screen(&mut self, text: &str) {
+        wait_until(&format!("{text:?} on the screen"), || {
+            self.read_screen();
+            self.screen().contains(text)
+        });
+    }
+
+    fn read_screen(&mut self) {
+        let mut buffer = [0; 4096];
+        // The controller does not block, an error means that there is nothing new.
+        while let Ok(length @ 1..) = self.controller.read(&mut buffer) {
+            self.screen.extend_from_slice(&buffer[..length]);
+        }
+    }
+}
+
+fn open_terminal() -> (File, File) {
+    let (mut controller, mut terminal) = (-1, -1);
+    // SAFETY: openpty fills in both descriptors, which are owned by nobody else, and the optional
+    // arguments may be null.
+    unsafe {
+        let no_name = ptr::null_mut();
+        assert_eq!(
+            libc::openpty(&mut controller, &mut terminal, no_name, ptr::null_mut(), ptr::null_mut()),
+            0
+        );
+        for descriptor in [controller, terminal] {
+            // Other programs started by the tests must not hold the terminal open.
+            assert_eq!(libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        }
+        assert_eq!(libc::fcntl(controller, libc::F_SETFL, libc::O_NONBLOCK), 0);
+        (File::from_raw_fd(controller), File::from_raw_fd(terminal))
     }
 }
 

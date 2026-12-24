@@ -5,9 +5,13 @@ use tempfile::TempDir;
 
 use super::*;
 
+fn start(paths: Vec<PathBuf>) -> Result<FileWatcher, Box<dyn Error>> {
+    let config = cli::Config { paths, ..cli::Config::default() };
+    FileWatcher::start(&Selection::new(&config)?, native_backend(|_| {})?)
+}
+
 fn watch(directory: &TempDir, names: &[&str]) -> FileWatcher {
-    let paths: Vec<PathBuf> = names.iter().map(|name| directory.path().join(name)).collect();
-    FileWatcher::start(&paths, &[], |_| {}).unwrap()
+    start(names.iter().map(|name| directory.path().join(name)).collect()).unwrap()
 }
 
 fn event_for(kind: EventKind, directory: &TempDir, name: &str) -> Event {
@@ -52,6 +56,6 @@ fn neighbours_of_a_watched_file_do_not_matter() {
 fn a_missing_path_is_an_error() {
     let directory = tempfile::tempdir().unwrap();
     let missing = directory.path().join("missing");
-    let error = FileWatcher::start(&[missing], &[], |_| {}).err().unwrap();
+    let error = start(vec![missing]).err().unwrap();
     assert!(error.to_string().contains("cannot watch"));
 }

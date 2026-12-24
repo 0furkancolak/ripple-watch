@@ -36,8 +36,9 @@ impl LateReports {
         let script = script.replace("$LOG", self.log().to_str().unwrap());
         let config = self.config(&script);
         let (sender, messages) = mpsc::channel();
-        let backend = Box::new(NullWatcher);
-        let watcher = FileWatcher::with_backend(&config.paths, &[], backend).unwrap();
+        let selection = Selection::new(&config).unwrap();
+        let watcher = FileWatcher::start(&selection, Box::new(NullWatcher)).unwrap();
+        let session = Session::new(&config, selection, messages, watcher, WINDOW);
         let _source = report_late(self.watched.path(), sender.clone());
         thread::scope(|scope| {
             scope.spawn(|| user(self.watched.path()));
@@ -45,7 +46,7 @@ impl LateReports {
                 thread::sleep(duration);
                 sender.send(Message::Quit(0)).unwrap();
             });
-            assert_eq!(Session::new(&config, messages, watcher, WINDOW).run().unwrap(), 0);
+            assert_eq!(session.run().unwrap(), 0);
         });
     }
 

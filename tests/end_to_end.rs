@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::io::Read;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -443,4 +444,105 @@ fn a_user_who_saves_all_the_time_is_not_slowed_down() {
     let runs = fixture.runs().len();
     assert!(runs >= 15, "{runs} runs");
     assert!(!watch.output().contains("next run in"), "{}", watch.output());
+}
+
+#[test]
+fn queue_lets_the_run_finish_and_then_runs_once_more() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo start >> $LOG; sleep 1; echo end >> $LOG");
+    let _watch = fixture.watch(&["--on-busy", "queue"], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+
+    fixture.write("a.txt", "");
+    thread::sleep(Duration::from_millis(400));
+    fixture.write("b.txt", "");
+    assert_eq!(fixture.wait_for_runs(4), ["start", "end", "start", "end"]);
+    fixture.assert_no_more_runs(4);
+}
+
+#[test]
+fn ignore_drops_changes_made_while_the_command_runs() {
+    let fixture = Fixture::new();
+    let script = fixture.script("echo start >> $LOG; sleep 1; date > state; echo end >> $LOG");
+    let watch = fixture.watch(&["--on-busy=ignore"], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+
+    fixture.write("a.txt", "");
+    fixture.wait_for_runs(2);
+    watch.wait_for_output("command ended");
+    fixture.assert_no_more_runs(2);
+
+    fixture.write("a.txt", "new");
+    fixture.wait_for_runs(3);
+}
+
+#[test]
+fn background_processes_do_not_make_the_command_busy() {
+    for on_busy in ["queue", "ignore"] {
+        let fixture = Fixture::new();
+        let script = fixture.script("sleep 60 & echo run >> $LOG");
+        let watch = fixture.watch(&["--on-busy", on_busy], &["sh", "-c", &script]);
+        watch.wait_for_output("command ended");
+
+        fixture.write("a.txt", "");
+        fixture.wait_for_runs(2);
+    }
+}
+
+#[test]
+fn postpone_waits_for_the_first_change() {
+    let fixture = Fixture::new();
+    fixture.write("old.txt", "");
+    let watch = fixture.watch_and_log_runs(&["--postpone"]);
+    watch.wait_for_output("waiting for a change");
+    fixture.assert_no_more_runs(0);
+
+    fixture.write("a.txt", "");
+    fixture.wait_for_runs(1);
+    fixture.assert_no_more_runs(1);
+}
+
+#[test]
+fn only_the_given_extensions_rerun_the_command() {
+    let fixture = Fixture::new();
+    fixture.write("Makefile", "");
+    fixture.write("outside/moved/deep/lib.rs", "");
+    fixture.write("src/a.txt", "");
+    let options = ["--exts", "rs,.toml", "-w", "src", "-w", "Makefile"];
+    let _watch = fixture.watch_and_log_runs(&options);
+    fixture.wait_for_runs(1);
+
+    fixture.write("src/a.txt", "new");
+    fixture.write("src/rs", "");
+    fs::create_dir(fixture.path("src/empty")).unwrap();
+    fixture.assert_no_more_runs(1);
+
+    fixture.write("src/main.rs", "");
+    fixture.wait_for_runs(2);
+    fixture.write("src/Cargo.toml", "");
+    fixture.wait_for_runs(3);
+    // An explicitly watched file always counts.
+    fixture.write("Makefile", "new");
+    fixture.wait_for_runs(4);
+    // Only the directory is reported, not the files that came with it.
+    fs::rename(fixture.path("outside/moved"), fixture.path("src/moved")).unwrap();
+    fixture.wait_for_runs(5);
+}
+
+const CLEAR_SCREEN: &str = "\u{1b}[2J";
+
+#[test]
+fn clear_empties_a_terminal_but_never_a_file() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.watch_in_terminal(&["--clear"], &["echo", "hello"]);
+    terminal.wait_for_screen("hello");
+    assert!(terminal.screen().contains(CLEAR_SCREEN));
+
+    let fixture = Fixture::new();
+    let (mut watch, mut stdout) = fixture.watch_with_piped_stdout(&["--clear"], &["echo", "hello"]);
+    watch.wait_for_output("command ended");
+    watch.interrupt(libc::SIGINT);
+    let mut text = String::new();
+    stdout.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "hello\n");
 }

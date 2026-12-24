@@ -1,6 +1,7 @@
 //! Starts and stops the command, reports on it and remembers when it was active.
 
 use std::ffi::OsStr;
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -9,6 +10,9 @@ use crate::process::{Run, StopOutcome};
 use crate::report;
 use crate::start_mark::{self, StartMark};
 
+/// Clears the screen and the scrollback and moves to the top left corner.
+const CLEAR_TERMINAL: &str = "\x1b[2J\x1b[3J\x1b[H";
+
 pub struct Runner<'a> {
     config: &'a Config,
     late_event_window: Duration,
@@ -16,6 +20,9 @@ pub struct Runner<'a> {
     started: Instant,
     /// The latest moment at which something of an earlier run was still active.
     active_until: Option<SystemTime>,
+    /// The same for the command itself, without background processes that it leaves behind.
+    busy_until: Option<SystemTime>,
+    is_busy: bool,
     run: Option<Run>,
 }
 
@@ -27,12 +34,18 @@ impl<'a> Runner<'a> {
             start_mark: StartMark::place(late_event_window),
             started: Instant::now(),
             active_until: None,
+            busy_until: None,
+            is_busy: false,
             run: None,
         }
     }
 
     pub fn is_active(&self) -> bool {
         self.run.is_some()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.is_busy
     }
 
     pub fn time_since_start(&self) -> Duration {
@@ -46,10 +59,11 @@ impl<'a> Runner<'a> {
 
     /// True if the path was changed while the command was active, even if that is reported late.
     pub fn was_active_at_change_of(&self, path: &Path) -> bool {
-        self.is_active()
-            || self.active_until.is_some_and(|end| {
-                start_mark::change_time(path).is_some_and(|change_time| change_time <= end)
-            })
+        self.is_active() || changed_before(path, self.active_until)
+    }
+
+    pub fn was_busy_at_change_of(&self, path: &Path) -> bool {
+        self.is_busy || changed_before(path, self.busy_until)
     }
 
     /// Everything that changed before this call counts as seen by the next run.
@@ -58,11 +72,17 @@ impl<'a> Runner<'a> {
     }
 
     pub fn start(&mut self) {
+        if self.config.clear {
+            clear_terminal();
+        }
         let program = &self.config.program;
         report::info(&format!("running {}", describe_program(program)));
         self.started = Instant::now();
         match Run::start(program, &self.config.arguments) {
-            Ok(run) => self.run = Some(run),
+            Ok(run) => {
+                self.run = Some(run);
+                self.is_busy = true;
+            }
             // The next change may bring the program back, for example a script or a build result.
             Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
         }
@@ -74,11 +94,17 @@ impl<'a> Runner<'a> {
             return;
         };
         match run.take_exit_status() {
-            Ok(Some(status)) => report::info(&format!("command ended: {status}")),
             Ok(None) => {}
-            Err(error) => report::warning(&format!("cannot read the exit status: {error}")),
+            Ok(Some(status)) => {
+                report::info(&format!("command ended: {status}"));
+                self.set_idle();
+            }
+            Err(error) => {
+                report::warning(&format!("cannot read the exit status: {error}"));
+                self.set_idle();
+            }
         }
-        if run.is_gone() {
+        if self.run.as_mut().is_some_and(Run::is_gone) {
             self.set_inactive();
         }
     }
@@ -99,9 +125,29 @@ impl<'a> Runner<'a> {
         self.set_inactive();
     }
 
+    fn set_idle(&mut self) {
+        if self.is_busy {
+            self.is_busy = false;
+            self.busy_until = Some(SystemTime::now());
+        }
+    }
+
     fn set_inactive(&mut self) {
+        self.set_idle();
         self.run = None;
         self.active_until = Some(SystemTime::now());
+    }
+}
+
+fn changed_before(path: &Path, end: Option<SystemTime>) -> bool {
+    end.is_some_and(|end| start_mark::change_time(path).is_some_and(|change_time| change_time <= end))
+}
+
+fn clear_terminal() {
+    let mut stdout = io::stdout();
+    if stdout.is_terminal() {
+        // Not worth stopping for, the run itself matters more.
+        let _ = stdout.write_all(CLEAR_TERMINAL.as_bytes()).and_then(|()| stdout.flush());
     }
 }
 
