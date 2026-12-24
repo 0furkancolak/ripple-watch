@@ -1,5 +1,5 @@
 [package]
-name = "file-watch"
+name = "ripple-watch"
 version = "0.1.0"
 edition = "2024"
 description = "Reruns a command when files change"

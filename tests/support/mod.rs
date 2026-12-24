@@ -58,7 +58,7 @@ impl Fixture {
 
     pub fn watch(&self, options: &[&str], command: &[&str]) -> Watch {
         let output = self.outside.path().join("output");
-        let program = Command::new(env!("CARGO_BIN_EXE_file-watch"))
+        let program = Command::new(env!("CARGO_BIN_EXE_ripple-watch"))
             .args(options)
             .args(command)
             .current_dir(self.watched.path())

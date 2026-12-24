@@ -1,4 +1,4 @@
-# file-watch
+# ripple-watch
 
 Dosya değişince verdiğiniz komutu yeniden çalıştırır. `.gitignore` kurallarına uyar ve yeni çalışmadan önce, önceki çalışmanın süreç grubunun tamamını kapatır.
 
@@ -7,9 +7,9 @@ Dosya değişince verdiğiniz komutu yeniden çalıştırır. `.gitignore` kural
 ```sh
 cargo install --path .
 
-file-watch cargo test
-file-watch -w src -w Cargo.toml -- cargo run
-file-watch -i '*.log' -i 'tmp/' -- sh -c 'make && ./app'
+ripple-watch cargo test
+ripple-watch -w src -w Cargo.toml -- cargo run
+ripple-watch -i '*.log' -i 'tmp/' -- sh -c 'make && ./app'
 ```
 
 Komut doğrudan çalıştırılır, araya kabuk girmez. `&&`, `|` veya `*` gerekiyorsa `sh -c '...'` kullanabilirsiniz.
@@ -21,16 +21,16 @@ Komut doğrudan çalıştırılır, araya kabuk girmez. `&&`, `|` veya `*` gerek
 | `--debounce MS` | Son değişiklikten sonra beklenen sessiz süre | 100 |
 | `--grace MS` | SIGTERM ile SIGKILL arasındaki süre | 5000 |
 
-Bir Cargo projesinde `file-watch cargo run -q` çıktısı:
+Bir Cargo projesinde `ripple-watch cargo run -q` çıktısı:
 
 ```text
-[file-watch] running "cargo"
+[ripple-watch] running "cargo"
 Hello, world!
-[file-watch] command ended: exit status: 0
-[file-watch] changed "/home/ben/demo/src/main.rs"
-[file-watch] running "cargo"
+[ripple-watch] command ended: exit status: 0
+[ripple-watch] changed "/home/ben/demo/src/main.rs"
+[ripple-watch] running "cargo"
 Merhaba!
-[file-watch] command ended: exit status: 0
+[ripple-watch] command ended: exit status: 0
 ```
 
 Durum satırları stderr'e yazılır, komutun stdout'u temiz kalır. Ctrl-C, SIGTERM ve SIGHUP önce komutu kapatır, sonra programı bitirir. Çıkış kodu sinyalde `128 + sinyal numarası`, hatalı argümanda 2, diğer hatalarda 1 olur.
@@ -56,7 +56,7 @@ cargo test --locked
 - **macOS'ta denenmedi.** Kod `aarch64-apple-darwin` hedefi için clippy denetiminden geçti, ama program ve testler bir Mac'te çalıştırılmadı. Testler Linux'ta çalıştırıldı. Windows desteklenmez.
 - Komut, izlenen ve yok sayılmayan bir dosyaya her çalışmada yazıyorsa sürekli yeniden başlar. O dosyayı `-i` ile dışarıda bırakabilirsiniz.
 - `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
-- `file-watch` SIGKILL ile öldürülürse komutu kapatamaz.
+- `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
 - Komut klavyeden girdi alamaz, stdin boştur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.
 - İzlenen dizin silinir veya yenisiyle değiştirilirse program hata verip çıkar.

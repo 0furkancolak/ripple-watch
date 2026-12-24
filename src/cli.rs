@@ -8,7 +8,7 @@ use std::time::Duration;
 mod tests;
 
 pub const USAGE: &str = "\
-Usage: file-watch [OPTIONS] [--] COMMAND [ARGS...]
+Usage: ripple-watch [OPTIONS] [--] COMMAND [ARGS...]
 
 Reruns COMMAND when a watched file changes.
 

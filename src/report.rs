@@ -16,5 +16,5 @@ pub fn error(message: &str) {
 
 fn write_line(message: &str) {
     // `eprintln!` panics once the terminal is gone, which would skip the graceful shutdown.
-    let _ = writeln!(std::io::stderr(), "[file-watch] {message}");
+    let _ = writeln!(std::io::stderr(), "[ripple-watch] {message}");
 }
