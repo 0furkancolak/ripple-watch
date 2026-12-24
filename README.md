@@ -18,27 +18,41 @@ Komut doğrudan çalıştırılır, araya kabuk girmez. `&&`, `|` veya `*` gerek
 | --- | --- | --- |
 | `-w`, `--watch YOL` | İzlenecek dosya veya dizin, tekrarlanabilir | `.` |
 | `-i`, `--ignore KALIP` | `.gitignore` söz diziminde ek kalıp, tekrarlanabilir | yok |
+| `--no-default-ignores` | Editör geçici dosyalarını ve `.DS_Store` dosyasını da izler | kapalı |
 | `--debounce MS` | Son değişiklikten sonra beklenen sessiz süre | 100 |
 | `--grace MS` | SIGTERM ile SIGKILL arasındaki süre | 5000 |
+
+Uzun seçeneklerde değer `--watch=src` biçiminde de yazılabilir.
 
 Bir Cargo projesinde `ripple-watch cargo run -q` çıktısı:
 
 ```text
-[ripple-watch] running "cargo"
+[ripple-watch] running cargo run -q
 Hello, world!
 [ripple-watch] command ended: exit status: 0
 [ripple-watch] changed "/home/ben/demo/src/main.rs"
-[ripple-watch] running "cargo"
+[ripple-watch] running cargo run -q
 Merhaba!
 [ripple-watch] command ended: exit status: 0
 ```
 
-Durum satırları stderr'e yazılır, komutun stdout'u temiz kalır. Ctrl-C, Ctrl-\\, SIGTERM ve SIGHUP önce komutu kapatır, sonra programı bitirir. Çıkış kodu sinyalde `128 + sinyal numarası`, hatalı argümanda 2, diğer hatalarda 1 olur.
+Durum satırları stderr'e yazılır, komutun stdout'u temiz kalır. Ctrl-C, Ctrl-\\, SIGTERM ve SIGHUP önce komutu kapatır, sonra programı bitirir. Çıkış kodları:
+
+- Sinyalle kapanınca `128 + sinyal numarası`, örneğin Ctrl-C için 130.
+- Hatalı argümanda 2.
+- İzleme başlatılamaz veya sürdürülemezse 1, örneğin izlenen yol yoksa.
+
+Komutun hata vermesi veya hiç başlatılamaması (örneğin adı yanlış yazılmışsa) programı bitirmez. Durum yazılır ve sonraki değişiklik beklenir.
 
 ## Nasıl çalışır
 
 - **İzleme:** `notify` kütüphanesi Linux'ta inotify, macOS'ta FSEvents kullanır. İzleme ilk çalışmadan önce başlar. Linux'ta yok sayılan dizinler hiç izlenmez, okunamayan dizinler için uyarı yazılır ve devam edilir. Tek dosya izlenirken üst dizin dinlenir, böylece editörün dosyayı yenisiyle değiştirmesi izlemeyi koparmaz.
 - **Yok sayma:** Öncelik sırası `-i` kalıpları, en yakından depo köküne doğru `.gitignore` dosyaları, `.git/info/exclude` ve genel git ayarıdır. `.git` her zaman yok sayılır. Değişen `.gitignore` hemen geçerli olur, bozuk satırlar uyarıyla atlanır. `-i` kalıpları programın çalıştırıldığı dizine göredir ve `!kalıp` ile bir dosya geri alınabilir. `-w` ile açıkça verilen yolun kendisi yok sayılmaz.
+- **Varsayılan olarak yok sayılanlar:** Editörlerin bıraktığı geçici dosyalar çalışma başlatmaz. Bu kalıplar `.gitignore` dosyalarından önce gelir. Tamamını `--no-default-ignores` ile, tek bir kalıbı örneğin `-i '!*~'` ile kapatabilirsiniz.
+  - vim: `.*.sw[l-px]`, `.sw[l-px]` (`.swp`, `.swo`, `.swx` gibi takas dosyaları) ve `4913`
+  - yedekler: `*~`
+  - emacs: `.#*` ve `#*#`
+  - macOS: `.DS_Store`
 - **Toplama:** Art arda gelen değişiklikler tek çalışmaya iner. Değişiklikler hiç durmazsa en fazla on sessiz süre kadar beklenir.
 - **Kapatma:** Komut kendi süreç grubunda başlar. Yeni çalışmadan önce gruba SIGTERM, süre dolarsa SIGKILL gönderilir. Komut kendiliğinden bitmiş olsa bile arkada bıraktığı süreçler kapatılır.
 - **Çalışırken gelen değişiklik:** Süren çalışma kapatılır ve yenisi başlar. Yalnızca yeni çalışma başlamadan önce olmuş değişiklikler ayrıca çalışma başlatmaz, çünkü yeni çalışma onları zaten görür. Bildirim geç gelirse (macOS'ta olabilir) dosyanın değişme zamanı çalışmanın başlangıcıyla karşılaştırılır. Böylece kapanırken dosya yazan bir komut kendini sonsuza dek yeniden başlatmaz.
@@ -57,6 +71,7 @@ cargo test --locked
 - Komut, izlenen ve yok sayılmayan bir dosyaya her çalışmada yazıyorsa sürekli yeniden başlar. O dosyayı `-i` ile dışarıda bırakabilirsiniz.
 - `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
 - `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
+- Çalıştırılan komut argümanlarıyla birlikte ekrana yazılır. Parola gibi gizli değerleri argüman yerine ortam değişkeniyle verebilirsiniz.
 - Komut klavyeden girdi alamaz, stdin boştur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.
 - İzlenen dizin ya da üst dizinlerinden biri silinir, taşınır veya yenisiyle değiştirilirse program en geç yaklaşık bir saniyede hata verip çıkar.

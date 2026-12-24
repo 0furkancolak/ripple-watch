@@ -82,3 +82,38 @@ fn invalid_input_is_rejected() {
         assert!(parse_words(words).is_err(), "{words:?} was accepted");
     }
 }
+
+#[test]
+fn long_options_accept_an_attached_value() {
+    let config =
+        parse_config(&["--watch=a=b", "--ignore=*.log", "--debounce=50", "--grace=0", "make", "--x=1"]);
+
+    assert_eq!(config.paths, [PathBuf::from("a=b")]);
+    assert_eq!(config.ignore_patterns, ["*.log"]);
+    assert_eq!(config.debounce, Duration::from_millis(50));
+    assert_eq!(config.grace, Duration::ZERO);
+    assert_eq!(config.arguments, ["--x=1"]);
+}
+
+#[test]
+fn attached_values_are_checked_too() {
+    for option in ["--watch=", "--debounce=", "--debounce=soon", "--unknown=1", "--help=1", "--=1"] {
+        assert!(parse_words(&[option, "make"]).is_err(), "{option:?} was accepted");
+    }
+}
+
+#[test]
+fn own_patterns_come_after_the_defaults() {
+    let config = parse_config(&["-i", "!*~", "make"]);
+    let patterns = config.all_ignore_patterns();
+    assert_eq!(patterns.len(), DEFAULT_PATTERNS.len() + 1);
+    assert_eq!(patterns.last().unwrap(), "!*~");
+
+    let config = parse_config(&["--no-default-ignores", "-i", "*.log", "make"]);
+    assert_eq!(config.all_ignore_patterns(), ["*.log"]);
+}
+
+#[test]
+fn the_version_names_the_program() {
+    assert!(VERSION.starts_with("ripple-watch "));
+}

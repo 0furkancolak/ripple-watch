@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     let config = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Request::Watch(config)) => config,
         Ok(Request::Help) => return print_and_succeed(cli::USAGE),
-        Ok(Request::Version) => return print_and_succeed(env!("CARGO_PKG_VERSION")),
+        Ok(Request::Version) => return print_and_succeed(cli::VERSION),
         Err(error) => {
             report::error(&format!("{error}\n\n{}", cli::USAGE));
             return ExitCode::from(EXIT_USAGE);

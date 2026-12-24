@@ -143,3 +143,13 @@ fn only_the_lines_that_are_not_utf8_are_skipped() {
     assert!(rules.is_ignored(&tree.path("b.tmp")));
     assert!(!rules.is_ignored(&tree.path("c.txt")));
 }
+
+#[test]
+fn default_patterns_leave_ordinary_files_alone() {
+    let tree = Tree::new(&[]);
+    let mut rules = tree.rules("", &DEFAULT_PATTERNS);
+
+    for name in ["a.swp", ".config.swf", "49130", "a~b", "#notes", "notes#", ".env", ".swift"] {
+        assert!(!rules.is_ignored(&tree.path(name)), "{name}");
+    }
+}

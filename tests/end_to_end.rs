@@ -184,6 +184,7 @@ fn a_command_that_cannot_start_is_retried_after_a_change() {
     let fixture = Fixture::new();
     let watch = fixture.watch(&[], &["./tool"]);
     watch.wait_for_output("cannot start");
+    watch.wait_for_output("waiting for a change");
 
     fixture.write_executable("tool", &format!("#!/bin/sh\n{}\n", fixture.script("echo run >> $LOG")));
     fixture.wait_for_runs(1);
@@ -292,4 +293,73 @@ fn a_directory_moved_into_the_tree_is_followed() {
 fn help_survives_a_closed_pipe() {
     assert_eq!(run_with_closed_stdout("--help"), Some(0));
     assert_eq!(run_with_closed_stdout("--version"), Some(0));
+}
+
+/// What editors leave next to a file that is open or being saved.
+const EDITOR_FILES: [&str; 10] = [
+    ".a.txt.swp",
+    ".a.txt.swo",
+    ".a.txt.swx",
+    ".swp",
+    "4913",
+    "a.txt~",
+    ".#a.txt",
+    "#a.txt#",
+    ".DS_Store",
+    "sub/.b.txt.swp",
+];
+
+#[test]
+fn temporary_editor_files_do_not_rerun_the_command() {
+    let fixture = Fixture::new();
+    fixture.write("sub/b.txt", "");
+    let watch = fixture.watch_and_log_runs(&[]);
+    fixture.wait_for_runs(1);
+
+    for name in EDITOR_FILES {
+        fixture.write(name, "");
+        fs::remove_file(fixture.path(name)).unwrap();
+    }
+    fixture.assert_no_more_runs(1);
+    assert!(!watch.output().contains("changed"), "{}", watch.output());
+}
+
+#[test]
+fn saving_through_a_backup_and_a_temporary_file_is_noticed() {
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "old");
+    let watch = fixture.watch_and_log_runs(&[]);
+    fixture.wait_for_runs(1);
+
+    // Like vim: move the original away, write a new file, drop the backup.
+    fixture.write(".a.txt.swp", "");
+    fs::rename(fixture.path("a.txt"), fixture.path("a.txt~")).unwrap();
+    fixture.write("a.txt", "new");
+    fs::remove_file(fixture.path("a.txt~")).unwrap();
+    fixture.wait_for_runs(2);
+    watch.wait_for_output("/a.txt\"");
+    fixture.assert_no_more_runs(2);
+
+    // Like many other editors: move a finished temporary file into place.
+    fixture.write("a.txt~", "newer");
+    fs::rename(fixture.path("a.txt~"), fixture.path("a.txt")).unwrap();
+    fixture.wait_for_runs(3);
+}
+
+#[test]
+fn default_ignores_can_be_turned_off() {
+    for options in [["--no-default-ignores"].as_slice(), &["-i", "!*~"]] {
+        let fixture = Fixture::new();
+        let _watch = fixture.watch_and_log_runs(options);
+        fixture.wait_for_runs(1);
+        fixture.write("a.txt~", "");
+        fixture.wait_for_runs(2);
+    }
+}
+
+#[test]
+fn the_whole_command_is_shown() {
+    let fixture = Fixture::new();
+    let watch = fixture.watch(&[], &["echo", "two words", "--flag=1", ""]);
+    watch.wait_for_output("running echo \"two words\" --flag=1 \"\"\n");
 }

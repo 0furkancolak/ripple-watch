@@ -14,6 +14,20 @@ use crate::report;
 #[cfg(test)]
 mod tests;
 
+/// Files that editors and Finder create next to the ones being worked on.
+pub const DEFAULT_PATTERNS: [&str; 7] = [
+    // vim swap files, and the file it creates to test whether a directory is writable
+    ".*.sw[l-px]",
+    ".sw[l-px]",
+    "4913",
+    // backups of vim, emacs and others
+    "*~",
+    // emacs locks and automatic saves
+    ".#*",
+    r"\#*#",
+    ".DS_Store",
+];
+
 const GIT_DIRECTORY: &str = ".git";
 pub const IGNORE_FILE: &str = ".gitignore";
 const EXCLUDE_FILE: &str = ".git/info/exclude";

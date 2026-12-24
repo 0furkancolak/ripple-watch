@@ -1,6 +1,8 @@
 //! The main loop: waits for changes and replaces the running command.
 
 use std::error::Error;
+use std::ffi::OsStr;
+use std::iter;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,7 +49,7 @@ struct Session<'a> {
 pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
     let (sender, messages) = mpsc::channel();
     forward_signals(sender.clone())?;
-    let watcher = FileWatcher::start(&config.paths, &config.ignore_patterns, move |event| {
+    let watcher = FileWatcher::start(&config.paths, &config.all_ignore_patterns(), move |event| {
         // The receiver is only gone while the program is ending.
         let _ = sender.send(Message::File(event));
     })?;
@@ -175,11 +177,11 @@ impl Session<'_> {
 
     fn start_run(&mut self) {
         let program = &self.config.program;
-        report::info(&format!("running {program:?}"));
+        report::info(&format!("running {}", describe_command(self.config)));
         match Run::start(program, &self.config.arguments) {
             Ok(run) => self.run = Some(run),
             // The next change may bring the program back, for example a script or a build result.
-            Err(error) => report::error(&format!("cannot start {program:?}: {error}")),
+            Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
         }
     }
 
@@ -210,6 +212,20 @@ impl Session<'_> {
                 report::warning("some processes of the previous run could not be stopped");
             }
         }
+    }
+}
+
+/// Quotes only what would be ambiguous or unsafe to print as it is.
+fn describe_command(config: &Config) -> String {
+    let words = iter::once(&config.program).chain(&config.arguments);
+    words.map(|word| describe_word(word)).collect::<Vec<_>>().join(" ")
+}
+
+fn describe_word(word: &OsStr) -> String {
+    let is_plain = |character: char| character.is_alphanumeric() || "-_=+./,:@%".contains(character);
+    match word.to_str() {
+        Some(text) if !text.is_empty() && text.chars().all(is_plain) => text.to_string(),
+        _ => format!("{word:?}"),
     }
 }
 
