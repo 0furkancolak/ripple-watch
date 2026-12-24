@@ -606,3 +606,36 @@ fn the_duration_of_a_run_is_shown() {
     let watch = fixture.watch(&[], &["sleep", "0.3"]);
     watch.wait_for_output("command ended: exit status: 0 after 3");
 }
+
+#[test]
+fn a_removed_directory_is_waited_for_on_request() {
+    let fixture = Fixture::new();
+    fixture.write("src/a", "");
+    let watch = fixture.watch_and_log_runs(&["--wait-for-removed", "-w", "src"]);
+    fixture.wait_for_runs(1);
+
+    fs::remove_dir_all(fixture.path("src")).unwrap();
+    watch.wait_for_output("waiting for it to come back");
+    fixture.assert_no_more_runs(1);
+
+    fixture.write("src/new/a", "");
+    fixture.wait_for_runs(2);
+    fixture.assert_no_more_runs(2);
+    fixture.write("src/new/a", "new");
+    fixture.wait_for_runs(3);
+}
+
+#[test]
+fn the_current_directory_may_be_replaced_as_well() {
+    let fixture = Fixture::new();
+    fixture.write("input", "old\n");
+    let script = fixture.script("cat input >> $LOG");
+    let _watch = fixture.watch(&["--wait-for-removed"], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+
+    fs::remove_dir_all(fixture.path("")).unwrap();
+    fixture.write("input", "new\n");
+    fixture.wait_for_run("new");
+    fixture.write("input", "newer\n");
+    fixture.wait_for_run("newer");
+}

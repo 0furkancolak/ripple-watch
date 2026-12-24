@@ -23,6 +23,8 @@ What to watch:
       --exts LIST       Only react to files with these extensions, as in rs,toml
       --no-default-ignores
                         Also react to temporary editor files and .DS_Store
+      --wait-for-removed
+                        Wait for a removed directory to come back instead of exiting
 
 When to run:
       --on-busy MODE    What a change does while the command runs (default: restart)
@@ -58,6 +60,7 @@ pub struct Config {
     pub ignore_patterns: Vec<String>,
     /// Without the leading dot. Empty means that every file counts.
     pub extensions: Vec<String>,
+    pub wait_for_removed: bool,
     pub on_busy: OnBusy,
     pub postpone: bool,
     pub debounce: Duration,
@@ -88,6 +91,7 @@ impl Default for Config {
             default_ignores: DefaultIgnores::Enabled,
             ignore_patterns: Vec::new(),
             extensions: Vec::new(),
+            wait_for_removed: false,
             on_busy: OnBusy::Restart,
             postpone: false,
             debounce: DEFAULT_DEBOUNCE,
@@ -120,6 +124,7 @@ impl Config {
             "-i" | "--ignore" => self.ignore_patterns.push(text_value_of(option, values)?),
             "--exts" => self.extensions.extend(extensions_of(option, values)?),
             "--no-default-ignores" => self.default_ignores = DefaultIgnores::Disabled,
+            "--wait-for-removed" => self.wait_for_removed = true,
             "--on-busy" => self.on_busy = on_busy_of(option, values)?,
             "--postpone" => self.postpone = true,
             "--debounce" => self.debounce = duration_of(option, values)?,

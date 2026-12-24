@@ -91,6 +91,10 @@ impl Selection {
     pub fn base(&self) -> &Path {
         &self.base
     }
+
+    pub fn exists(&self) -> bool {
+        self.base.exists() && self.paths.iter().all(|path| path.exists())
+    }
 }
 
 /// Connects to the operating system's notifications.
