@@ -15,6 +15,7 @@ use crate::report;
 use crate::rule::{OnBusy, Rule};
 use crate::runner::Runner;
 use crate::shared::{Member, TurnState};
+use crate::signal::Signal;
 use crate::suggestion;
 use crate::watcher::{self, Backend, Change, FileWatcher, Selection};
 
@@ -202,17 +203,20 @@ impl<'a> Session<'a> {
         if self.missing_directory.is_some() && !self.run_now {
             return Ok(Flow::Continue);
         }
+        self.runner.check();
         if self.rule.needs_changed_files() && !self.find_files() {
             report::info("there is no changed file to give to the command, waiting for a change");
             self.changed = ChangedPaths::default();
             self.forget_next_run();
             return Ok(Flow::Continue);
         }
-        let unprocessed = self.runner.stop();
-        self.changed.merge(unprocessed);
-        self.waits_for_turn = !self.member.try_take_turn();
-        if self.waits_for_turn {
-            return Ok(Flow::Continue);
+        if self.due_reload_signal().is_none() {
+            let unprocessed = self.runner.stop();
+            self.changed.merge(unprocessed);
+            self.waits_for_turn = !self.member.try_take_turn();
+            if self.waits_for_turn {
+                return Ok(Flow::Continue);
+            }
         }
         if self.paused_until.is_some() {
             return self.start_run();
@@ -228,6 +232,11 @@ impl<'a> Session<'a> {
                 Ok(Flow::Continue)
             }
         }
+    }
+
+    /// The user may still ask for a real restart.
+    fn due_reload_signal(&self) -> Option<Signal> {
+        self.rule.reload_signal.filter(|_| self.runner.is_busy() && !self.run_now)
     }
 
     /// Makes sure that there is a file for the next run. The user may repeat the latest one.
@@ -402,12 +411,17 @@ impl<'a> Session<'a> {
     }
 
     fn start_run(&mut self) -> Result<Flow, Box<dyn Error>> {
+        let reload_signal = self.due_reload_signal();
         self.forget_next_run();
         self.runner.prepare_start();
         if let Flow::Quit = self.discard_seen_changes()? {
             return Ok(Flow::Quit);
         }
-        self.runner.start(std::mem::take(&mut self.changed));
+        let changed = std::mem::take(&mut self.changed);
+        match reload_signal {
+            Some(signal) => self.runner.reload(signal),
+            None => self.runner.start(changed),
+        }
         Ok(Flow::Continue)
     }
 

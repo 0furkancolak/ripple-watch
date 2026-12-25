@@ -74,3 +74,73 @@ fn placeholders_in_code_are_refused() {
     let _watch = fixture.watch(&["--no-placeholders"], &["sh", "-c", &script]);
     assert_eq!(fixture.wait_for_runs(1), ["{name}"]);
 }
+
+#[test]
+fn the_stop_signal_can_be_chosen() {
+    let fixture = Fixture::new();
+    let script = fixture.script(
+        "trap 'echo int >> $LOG; exit' INT; trap '' TERM; echo run >> $LOG; while :; do sleep 0.05; done",
+    );
+    let _watch = fixture.watch(&["--signal", "SIGINT"], &["bash", "-c", &script]);
+    fixture.wait_for_runs(1);
+    fixture.write("a", "");
+    assert_eq!(fixture.wait_for_runs(3), ["run", "int", "run"]);
+}
+
+#[test]
+fn a_reload_signal_keeps_the_command_running() {
+    let fixture = Fixture::new();
+    // The child would log as well if the whole group got the signal.
+    let script = fixture.script(
+        "(trap 'echo child >> $LOG' HUP; while :; do sleep 0.05; done) &
+         trap 'echo reload >> $LOG' HUP; echo $$ >> $LOG; while :; do sleep 0.05; done",
+    );
+    let mut watch = fixture.watch(&["--reload-signal=HUP"], &["bash", "-c", &script]);
+    let server = fixture.wait_for_runs(1).remove(0);
+    for count in 2..=3 {
+        fixture.write("a", &count.to_string());
+        fixture.wait_for_runs(count);
+    }
+    watch.wait_for_output("sent SIGHUP");
+    fixture.assert_no_more_runs(3);
+    assert_eq!(fixture.runs()[1..], ["reload", "reload"]);
+    assert!(is_running(&server));
+    assert_eq!(watch.interrupt(libc::SIGTERM), Some(143));
+    assert!(!is_running(&server));
+}
+
+#[test]
+fn a_change_starts_an_ended_command_again_instead_of_reloading_it() {
+    let fixture = Fixture::new();
+    let watch = fixture.watch_and_log_runs(&["--reload-signal", "HUP"]);
+    watch.wait_for_output("command ended");
+    fixture.write("a", "");
+    fixture.wait_for_runs(2);
+}
+
+#[test]
+fn reloads_that_cause_themselves_are_slowed_down() {
+    let fixture = Fixture::new();
+    let script = fixture.script(
+        "trap 'echo reload >> $LOG; date +%N > state' HUP; echo run >> $LOG; while :; do sleep 0.02; done",
+    );
+    let watch = fixture.watch(&["--reload-signal", "HUP"], &["bash", "-c", &script]);
+    fixture.wait_for_runs(1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    fixture.write("state", "");
+    watch.wait_for_output("on every run");
+    assert!(fixture.runs().len() <= 10, "{:?}", fixture.runs());
+}
+
+#[test]
+fn a_command_that_takes_too_long_is_stopped_with_its_children() {
+    let fixture = Fixture::new();
+    let script = fixture.script("sleep 60 & echo $! >> $LOG; wait");
+    let watch = fixture.watch(&["--timeout", "300"], &["sh", "-c", &script]);
+    let child = fixture.wait_for_runs(1).remove(0);
+    watch.wait_for_output("timed out");
+    assert!(!is_running(&child));
+    fixture.assert_no_more_runs(1);
+    fixture.write("a", "");
+    fixture.wait_for_runs(2);
+}

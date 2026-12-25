@@ -12,6 +12,7 @@ use crate::process::{Run, StopOutcome};
 use crate::report;
 use crate::rule::Rule;
 use crate::shared::Member;
+use crate::signal::Signal;
 use crate::start_mark::{self, StartMark};
 
 /// Clears the screen and the scrollback and moves to the top left corner.
@@ -133,6 +134,32 @@ impl<'a> Runner<'a> {
         if self.run.as_mut().is_some_and(Run::is_gone) {
             self.set_inactive();
         }
+        if self.is_overdue() {
+            self.end_overdue_run();
+        }
+    }
+
+    fn is_overdue(&self) -> bool {
+        self.is_busy && self.rule.timeout.is_some_and(|timeout| self.started.elapsed() >= timeout)
+    }
+
+    fn end_overdue_run(&mut self) {
+        report::warning(&format!("command timed out after {:.1?}", self.started.elapsed()));
+        if let Some(run) = self.run.take() {
+            self.stop_run(run);
+        }
+        self.unprocessed = ChangedPaths::default();
+    }
+
+    /// Tells the running command to take the changes in by itself.
+    pub fn reload(&mut self, signal: Signal) {
+        if let Some(run) = &mut self.run {
+            match run.signal_leader(signal) {
+                Ok(()) => report::info(&format!("sent {signal} to the command")),
+                Err(error) => report::warning(&format!("cannot send {signal}: {error}")),
+            }
+            self.member.set_active();
+        }
     }
 
     /// Returns the changes that the command did not get to deal with completely.
@@ -146,7 +173,7 @@ impl<'a> Runner<'a> {
     }
 
     fn stop_run(&mut self, run: Run) {
-        let outcome = run.stop(self.rule.grace);
+        let outcome = run.stop(self.rule.stop_signal, self.rule.grace);
         self.capture.drain();
         match outcome {
             StopOutcome::Terminated => report::info("previous run stopped"),

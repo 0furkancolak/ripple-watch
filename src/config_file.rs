@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::rule::{self, CommandLine, DefaultIgnores, Order, Placeholders, Plan, Rule};
+use crate::signal::Signal;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,9 @@ struct RuleContent {
     postpone: bool,
     debounce: Option<u64>,
     grace: Option<u64>,
+    signal: Option<String>,
+    reload_signal: Option<String>,
+    timeout: Option<u64>,
     #[serde(default)]
     clear: bool,
     #[serde(default = "enabled")]
@@ -171,6 +175,15 @@ impl RuleContent {
         }
         if let Some(grace) = self.grace {
             rule.grace = read("grace", rule::duration_from(grace))?;
+        }
+        if let Some(signal) = self.signal {
+            rule.stop_signal = read("signal", Signal::parse(&signal))?;
+        }
+        if let Some(signal) = self.reload_signal {
+            rule.reload_signal = Some(read("reload-signal", Signal::parse(&signal))?);
+        }
+        if let Some(timeout) = self.timeout {
+            rule.timeout = Some(read("timeout", rule::timeout_from(timeout))?);
         }
         rule.finish()
     }

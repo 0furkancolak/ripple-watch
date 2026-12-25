@@ -19,6 +19,8 @@ fn every_key_reaches_the_rule() {
         postpone = true
         debounce = 20
         grace = 30
+        signal = "INT"
+        timeout = 40
         clear = true
         placeholders = false
         command = ["cargo", "build"]
@@ -36,6 +38,9 @@ fn every_key_reaches_the_rule() {
         postpone: true,
         debounce: Duration::from_millis(20),
         grace: Duration::from_millis(30),
+        stop_signal: Signal::parse("INT").unwrap(),
+        reload_signal: None,
+        timeout: Some(Duration::from_millis(40)),
         clear: true,
         placeholders: Placeholders::Disabled,
         command: CommandLine { program: "cargo".into(), arguments: vec!["build".into()] },

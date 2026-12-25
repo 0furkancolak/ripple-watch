@@ -1,15 +1,18 @@
 //! What one rule watches and runs, no matter whether it comes from the command line or a file.
 
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::ignore_rules::DEFAULT_PATTERNS;
 use crate::placeholders;
+use crate::signal::Signal;
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
 const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 const MAX_MILLISECONDS: u64 = 10 * 60 * 1000;
+const MAX_TIMEOUT_MILLISECONDS: u64 = 24 * 60 * 60 * 1000;
 
 /// Everything that runs side by side in one process.
 #[derive(Debug, Default, PartialEq)]
@@ -40,6 +43,11 @@ pub struct Rule {
     pub postpone: bool,
     pub debounce: Duration,
     pub grace: Duration,
+    /// Asks the command to end, before SIGKILL.
+    pub stop_signal: Signal,
+    /// Sent to a running command instead of restarting it.
+    pub reload_signal: Option<Signal>,
+    pub timeout: Option<Duration>,
     pub clear: bool,
     pub placeholders: Placeholders,
     pub command: CommandLine,
@@ -85,6 +93,9 @@ impl Default for Rule {
             postpone: false,
             debounce: DEFAULT_DEBOUNCE,
             grace: DEFAULT_GRACE,
+            stop_signal: Signal::TERM,
+            reload_signal: None,
+            timeout: None,
             clear: false,
             placeholders: Placeholders::Enabled,
             command: CommandLine::default(),
@@ -114,6 +125,9 @@ impl Rule {
     pub fn finish(mut self) -> Result<Self, String> {
         if self.command.program.is_empty() {
             return Err("the command is empty".into());
+        }
+        if self.reload_signal.is_some() && self.on_busy != OnBusy::Restart {
+            return Err("a reload signal replaces a restart and does not work with queue or ignore".into());
         }
         if self.placeholders == Placeholders::Enabled {
             placeholders::check(&self.command)?;
@@ -158,8 +172,18 @@ pub fn parse_extension(text: &str) -> Result<String, String> {
 }
 
 pub fn duration_from(milliseconds: u64) -> Result<Duration, String> {
-    if milliseconds > MAX_MILLISECONDS {
-        return Err(format!("{milliseconds} is not a number of milliseconds up to {MAX_MILLISECONDS}"));
+    duration_within(milliseconds, 0..=MAX_MILLISECONDS)
+}
+
+/// Builds and test suites may take long.
+pub fn timeout_from(milliseconds: u64) -> Result<Duration, String> {
+    duration_within(milliseconds, 1..=MAX_TIMEOUT_MILLISECONDS)
+}
+
+fn duration_within(milliseconds: u64, range: RangeInclusive<u64>) -> Result<Duration, String> {
+    if range.contains(&milliseconds) {
+        return Ok(Duration::from_millis(milliseconds));
     }
-    Ok(Duration::from_millis(milliseconds))
+    let (start, end) = range.into_inner();
+    Err(format!("{milliseconds} is not a number of milliseconds from {start} to {end}"))
 }

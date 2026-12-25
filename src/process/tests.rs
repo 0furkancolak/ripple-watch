@@ -46,7 +46,7 @@ fn exit_status_is_returned_once() {
 #[test]
 fn a_cooperative_command_is_terminated_without_waiting_for_the_grace_period() {
     let started = Instant::now();
-    let outcome = start_shell("sleep 60 & sleep 60").stop(LONG_GRACE);
+    let outcome = start_shell("sleep 60 & sleep 60").stop(Signal::TERM, LONG_GRACE);
 
     assert_eq!(outcome, StopOutcome::Terminated);
     assert!(started.elapsed() < LONG_GRACE);
@@ -60,7 +60,7 @@ fn a_command_that_ignores_sigterm_is_killed_after_the_grace_period() {
     wait_for_file(&ready);
 
     let started = Instant::now();
-    assert_eq!(run.stop(SHORT_GRACE), StopOutcome::Killed);
+    assert_eq!(run.stop(Signal::TERM, SHORT_GRACE), StopOutcome::Killed);
     assert!(started.elapsed() >= SHORT_GRACE);
 }
 
@@ -70,7 +70,7 @@ fn background_processes_are_stopped_after_the_leader_exited() {
     wait_for_exit(&mut run);
 
     assert!(!run.is_gone());
-    assert_eq!(run.stop(LONG_GRACE), StopOutcome::Terminated);
+    assert_eq!(run.stop(Signal::TERM, LONG_GRACE), StopOutcome::Terminated);
 }
 
 #[test]

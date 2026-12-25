@@ -14,6 +14,7 @@ mod rule;
 mod runner;
 mod session;
 mod shared;
+mod signal;
 mod start_mark;
 mod suggestion;
 mod supervisor;

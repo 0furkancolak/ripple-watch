@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::config_file;
 use crate::rule::{self, DefaultIgnores, Order, Placeholders, Plan, Rule};
+use crate::signal::Signal;
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +37,13 @@ When to run:
                           ignore   drop the change
       --postpone        Wait for the first change before the first run
       --debounce MS     Quiet time to wait for after a change (default: 100)
-      --grace MS        Time between SIGTERM and SIGKILL (default: 5000)
+
+How to stop COMMAND:
+      --signal NAME     Signal that asks it to end (default: TERM)
+      --grace MS        Time until SIGKILL follows (default: 5000)
+      --timeout MS      Stop a run that takes longer
+      --reload-signal NAME
+                        Send this to the running COMMAND instead of restarting it
 
 Other:
       --clear           Clear the terminal before every run
@@ -50,8 +57,18 @@ RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete.
 In a terminal, press Enter to run COMMAND again.";
 
 /// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 7] =
-    ["--watch", "--ignore", "--exts", "--on-busy", "--debounce", "--grace", "--config"];
+const VALUE_OPTIONS: [&str; 10] = [
+    "--watch",
+    "--ignore",
+    "--exts",
+    "--on-busy",
+    "--debounce",
+    "--grace",
+    "--config",
+    "--signal",
+    "--reload-signal",
+    "--timeout",
+];
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -130,6 +147,14 @@ fn apply_option(
         "--no-default-ignores" => rule.default_ignores = DefaultIgnores::Disabled,
         "--wait-for-removed" => rule.wait_for_removed = true,
         "--on-busy" => rule.on_busy = parsed_value_of(option, values, rule::parse_on_busy)?,
+        "--signal" => rule.stop_signal = parsed_value_of(option, values, Signal::parse)?,
+        "--reload-signal" => {
+            rule.reload_signal = Some(parsed_value_of(option, values, Signal::parse)?);
+        }
+        "--timeout" => {
+            let parse = |text: &str| parse_number(text).and_then(rule::timeout_from);
+            rule.timeout = Some(parsed_value_of(option, values, parse)?);
+        }
         "--postpone" => rule.postpone = true,
         "--debounce" => rule.debounce = parsed_value_of(option, values, parse_duration)?,
         "--grace" => rule.grace = parsed_value_of(option, values, parse_duration)?,
@@ -177,8 +202,11 @@ fn parsed_value_of<T>(
 }
 
 fn parse_duration(text: &str) -> Result<Duration, String> {
-    let milliseconds = text.parse().map_err(|_| format!("{text:?} is not a number of milliseconds"))?;
-    rule::duration_from(milliseconds)
+    parse_number(text).and_then(rule::duration_from)
+}
+
+fn parse_number(text: &str) -> Result<u64, String> {
+    text.parse().map_err(|_| format!("{text:?} is not a number"))
 }
 
 fn extensions_of(option: &str, values: &mut impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {

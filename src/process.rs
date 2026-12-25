@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::changed_paths::Variable;
 use crate::output::Sinks;
 use crate::rule::CommandLine;
+use crate::signal::Signal;
 use group::ProcessGroup;
 
 mod group;
@@ -97,12 +98,25 @@ impl Run {
         self.group_state == GroupState::Released
     }
 
-    pub fn stop(mut self, grace: Duration) -> StopOutcome {
+    /// Leaves the rest of the group alone.
+    pub fn signal_leader(&mut self, signal: Signal) -> io::Result<()> {
+        if self.leader_state == LeaderState::Exited {
+            return Ok(());
+        }
+        // SAFETY: kill takes plain integers. The id is still taken, because the status of the
+        // leader has not been collected yet.
+        match unsafe { libc::kill(self.leader.id() as libc::pid_t, signal.number) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub fn stop(mut self, signal: Signal, grace: Duration) -> StopOutcome {
         if self.is_gone() {
             return StopOutcome::Terminated;
         }
         // Failures need no handling here: a group that is still present gets reported as such.
-        let _ = self.group.signal(libc::SIGTERM);
+        let _ = self.group.signal(signal.number);
         if self.wait_until_gone(grace) {
             return StopOutcome::Terminated;
         }
