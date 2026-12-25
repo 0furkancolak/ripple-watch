@@ -1,12 +1,33 @@
+<p align="center"><img src="assets/logo/logo.svg" width="160" alt="ripple-watch logosu: suya düşen bir sayfa ve çevresinde yayılan halkalar"></p>
+
 # ripple-watch
 
+[English](README.en.md)
+
 Dosya değişince verdiğiniz komutu veya ayar dosyasındaki kuralları yeniden çalıştırır. `.gitignore` kurallarına uyar ve yeni çalışmadan önce, önceki çalışmanın süreç grubunun tamamını kapatır.
+
+## Kurulum
+
+**Paketten:** Sürümler yayınlandığında paketleri [Releases](https://github.com/0furkancolak/ripple-watch/releases) sayfasından indirebilirsiniz. macOS (Apple Silicon) için `.zip`, Linux (x86_64, glibc 2.35 veya yenisi) için `.tar.gz` hazırlanır.
+
+```sh
+tar -xzf ripple-watch-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin
+cp ripple-watch-0.1.0-x86_64-unknown-linux-gnu/ripple-watch ~/.local/bin/
+ripple-watch --version
+```
+
+`~/.local/bin` dizininin `PATH` içinde olması gerekir. Paket Apple tarafından onaylanmamışsa macOS ilk açılışta programı engelleyebilir. İndirdiğiniz dosyaya güveniyorsanız engeli `xattr -d com.apple.quarantine ripple-watch` ile kaldırabilirsiniz (bir Mac'te denenmedi).
+
+**Kaynaktan:** [Rust](https://rustup.rs) 1.91 veya yenisi gerekir. Repo dizininde:
+
+```sh
+cargo install --locked --path .
+```
 
 ## Çalıştırma
 
 ```sh
-cargo install --path .
-
 ripple-watch cargo test
 ripple-watch -w src -w Cargo.toml -- cargo run
 ripple-watch -i '*.log' -i 'tmp/' -- sh -c 'make && ./app'
@@ -224,6 +245,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, değişiklikler [CHANGELOG.md](CHANGELOG.md) dosyasında tutulur. Güvenlik sorunlarını [SECURITY.md](SECURITY.md) dosyasındaki yolla bildirebilirsiniz.
+
 ## Sınırlar
 
 - **macOS'ta denenmedi.** Kod `aarch64-apple-darwin` hedefi için clippy denetiminden geçti, ama program ve testler bir Mac'te çalıştırılmadı. FSEvents ile izleme, `osascript` bildirimi, macOS terminalindeki tuşlar ve macOS'un kendi bash 3.2 sürümünde tamamlama buna dahildir. Testler Linux'ta çalıştırıldı. Windows desteklenmez.
@@ -251,3 +274,7 @@ cargo test --locked
 - Linux'ta izlenen her dizin inotify sınırından yer kullanır. Çok büyük ağaçlarda `fs.inotify.max_user_watches` değerini artırmanız gerekebilir.
 - Ağ dosya sistemlerinde başka makinelerin yaptığı değişiklikler bildirilmeyebilir, bunun için `--poll` vardır. Yoklama kullanılmazken sunucunun saati gerideyse, çalışma başladıktan sonraki ilk 2 saniyedeki değişiklikler gözden kaçabilir.
 - Submodule ve worktree dizinlerinde `.git/info/exclude` okunmaz.
+
+## Lisans
+
+[MIT](LICENSE). Programın içindeki kütüphanelerin lisansları [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) dosyasındadır.

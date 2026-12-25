@@ -2,10 +2,13 @@
 name = "ripple-watch"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
 description = "Reruns a command when files change"
 license = "MIT"
 repository = "https://github.com/0furkancolak/ripple-watch"
 readme = "README.md"
+keywords = ["watch", "file-watcher", "reload", "gitignore", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [dependencies]
