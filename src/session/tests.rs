@@ -8,6 +8,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::cli::{self, Request};
+use crate::rule::Plan;
+use crate::shared::Shared;
+use std::thread;
 
 /// Shorter than the delay, so that every report counts as a new change.
 const WINDOW: Duration = Duration::from_millis(100);
@@ -34,27 +37,31 @@ impl LateReports {
     /// Watches for `duration` while `script` runs on every change and `user` does its part.
     fn watch(&self, script: &str, duration: Duration, user: impl FnOnce(&Path) + Send) {
         let script = script.replace("$LOG", self.log().to_str().unwrap());
-        let config = self.config(&script);
+        let plan = self.plan(&script);
+        let rule = &plan.rules[0];
+        let shared = Shared::new(&plan);
+        let member = Member { index: 0, shared: &shared };
         let (sender, messages) = mpsc::channel();
-        let selection = Selection::new(&config).unwrap();
+        let selection = Selection::new(rule).unwrap();
         let new_backend: NewBackend = Box::new(|| Ok(Box::new(NullWatcher)));
-        let session = Session::new(&config, selection, new_backend, messages, WINDOW).unwrap();
+        let runner = Runner::new(rule, member, Style::Direct, WINDOW);
+        let session = Session::new(rule, member, selection, new_backend, messages, runner).unwrap();
         let _source = report_late(self.watched.path(), sender.clone());
         thread::scope(|scope| {
             scope.spawn(|| user(self.watched.path()));
             scope.spawn(move || {
                 thread::sleep(duration);
-                sender.send(Message::Quit(0)).unwrap();
+                sender.send(Message::Quit).unwrap();
             });
-            assert_eq!(session.run().unwrap(), 0);
+            session.run().unwrap();
         });
     }
 
-    fn config(&self, script: &str) -> Config {
+    fn plan(&self, script: &str) -> Plan {
         let directory = self.watched.path().to_str().unwrap();
         let words = ["--debounce", "20", "-w", directory, "sh", "-c", script];
         match cli::parse(words.map(Into::into)) {
-            Ok(Request::Watch(config)) => config,
+            Ok(Request::Watch(plan)) => plan,
             other => panic!("unexpected {other:?}"),
         }
     }

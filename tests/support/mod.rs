@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "every test file uses a part of it")]
+
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
@@ -59,6 +61,11 @@ impl Fixture {
         fs::write(&draft, content).unwrap();
         fs::set_permissions(&draft, fs::Permissions::from_mode(0o755)).unwrap();
         fs::rename(draft, self.path(name)).unwrap();
+    }
+
+    /// Writes the default configuration file, with the path of the log filled in.
+    pub fn write_config(&self, text: &str) {
+        self.write("ripple-watch.toml", &self.script(text));
     }
 
     /// Fills in the path of the log.

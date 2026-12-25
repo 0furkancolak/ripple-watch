@@ -1,0 +1,144 @@
+//! What one rule watches and runs, no matter whether it comes from the command line or a file.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::ignore_rules::DEFAULT_PATTERNS;
+
+const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
+const DEFAULT_GRACE: Duration = Duration::from_secs(5);
+const MAX_MILLISECONDS: u64 = 10 * 60 * 1000;
+
+/// Everything that runs side by side in one process.
+#[derive(Debug, Default, PartialEq)]
+pub struct Plan {
+    pub rules: Vec<Rule>,
+    pub order: Order,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Order {
+    #[default]
+    Parallel,
+    /// One command at a time, in the order of the rules.
+    Sequential,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Rule {
+    /// Only rules from a file have one.
+    pub name: Option<String>,
+    pub paths: Vec<PathBuf>,
+    pub default_ignores: DefaultIgnores,
+    pub ignore_patterns: Vec<String>,
+    /// Without the leading dot. Empty means that every file counts.
+    pub extensions: Vec<String>,
+    pub wait_for_removed: bool,
+    pub on_busy: OnBusy,
+    pub postpone: bool,
+    pub debounce: Duration,
+    pub grace: Duration,
+    pub clear: bool,
+    pub command: CommandLine,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommandLine {
+    pub program: OsString,
+    pub arguments: Vec<OsString>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DefaultIgnores {
+    Enabled,
+    Disabled,
+}
+
+/// What a change does while the command is still running.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnBusy {
+    Restart,
+    Queue,
+    Ignore,
+}
+
+impl Default for Rule {
+    fn default() -> Self {
+        Self {
+            name: None,
+            paths: Vec::new(),
+            default_ignores: DefaultIgnores::Enabled,
+            ignore_patterns: Vec::new(),
+            extensions: Vec::new(),
+            wait_for_removed: false,
+            on_busy: OnBusy::Restart,
+            postpone: false,
+            debounce: DEFAULT_DEBOUNCE,
+            grace: DEFAULT_GRACE,
+            clear: false,
+            command: CommandLine::default(),
+        }
+    }
+}
+
+impl Rule {
+    /// Later patterns win, so the user's own ones can bring a default back with `!`.
+    pub fn all_ignore_patterns(&self) -> Vec<String> {
+        let defaults: &[&str] = match self.default_ignores {
+            DefaultIgnores::Enabled => &DEFAULT_PATTERNS,
+            DefaultIgnores::Disabled => &[],
+        };
+        defaults.iter().map(|pattern| pattern.to_string()).chain(self.ignore_patterns.clone()).collect()
+    }
+
+    /// Completes and checks what cannot be judged option by option.
+    pub fn finish(mut self) -> Result<Self, String> {
+        if self.command.program.is_empty() {
+            return Err("the command is empty".into());
+        }
+        if self.paths.is_empty() {
+            self.paths.push(PathBuf::from("."));
+        }
+        Ok(self)
+    }
+}
+
+impl CommandLine {
+    pub fn shell(script: &str) -> Self {
+        Self { program: "sh".into(), arguments: vec!["-c".into(), script.into()] }
+    }
+}
+
+pub fn parse_order(text: &str) -> Result<Order, String> {
+    match text {
+        "parallel" => Ok(Order::Parallel),
+        "sequential" => Ok(Order::Sequential),
+        other => Err(format!("{other:?} is not one of parallel, sequential")),
+    }
+}
+
+pub fn parse_on_busy(text: &str) -> Result<OnBusy, String> {
+    match text {
+        "restart" => Ok(OnBusy::Restart),
+        "queue" => Ok(OnBusy::Queue),
+        "ignore" => Ok(OnBusy::Ignore),
+        other => Err(format!("{other:?} is not one of restart, queue, ignore")),
+    }
+}
+
+pub fn parse_extension(text: &str) -> Result<String, String> {
+    match text.strip_prefix('.').unwrap_or(text) {
+        "" => Err("an extension is empty".into()),
+        // Only the part after the last dot is an extension, `tar.gz` would never match.
+        extension if extension.contains(['.', '/']) => Err(format!("{extension:?} is not an extension")),
+        extension => Ok(extension.to_string()),
+    }
+}
+
+pub fn duration_from(milliseconds: u64) -> Result<Duration, String> {
+    if milliseconds > MAX_MILLISECONDS {
+        return Err(format!("{milliseconds} is not a number of milliseconds up to {MAX_MILLISECONDS}"));
+    }
+    Ok(Duration::from_millis(milliseconds))
+}

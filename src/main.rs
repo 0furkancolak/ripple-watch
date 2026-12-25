@@ -1,42 +1,71 @@
 mod changed_paths;
 mod cli;
+mod config_file;
 mod debounce;
 mod ignore_rules;
 mod keyboard;
+mod label;
 mod loop_guard;
+mod output;
 mod process;
 mod report;
+mod rule;
 mod runner;
 mod session;
+mod shared;
 mod start_mark;
 mod suggestion;
+mod supervisor;
 mod watcher;
 
+use std::error::Error;
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
-use cli::Request;
+use cli::{Request, Selected};
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
-    let config = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(Request::Watch(config)) => config,
-        Ok(Request::Help) => return print_and_succeed(cli::USAGE),
-        Ok(Request::Version) => return print_and_succeed(cli::VERSION),
+    match cli::parse(std::env::args_os().skip(1)) {
+        Ok(Request::Watch(plan)) => exit_code_of(supervisor::run(&plan)),
+        Ok(Request::Run(selected)) => run_from_file(&selected),
+        Ok(Request::Help) => print_and_succeed(cli::USAGE),
+        Ok(Request::Version) => print_and_succeed(cli::VERSION),
         Err(error) => {
             report::error(&format!("{error}\n\n{}", cli::USAGE));
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+fn run_from_file(selected: &Selected) -> ExitCode {
+    let plan = match config_file::load(&selected.config, &selected.names) {
+        Ok(plan) => plan,
+        Err(error) => {
+            report::error(&error);
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    match session::run(&config) {
-        Ok(exit_code) => ExitCode::from(exit_code),
-        Err(error) => {
-            report::error(&error.to_string());
-            ExitCode::from(EXIT_FAILURE)
-        }
+    exit_code_of(enter_directory_of(&selected.config).and_then(|()| supervisor::run(&plan)))
+}
+
+/// Paths in the file and the commands are relative to it.
+fn enter_directory_of(file: &Path) -> Result<(), Box<dyn Error>> {
+    match file.parent().filter(|directory| !directory.as_os_str().is_empty()) {
+        Some(directory) => std::env::set_current_dir(directory)
+            .map_err(|error| format!("cannot enter {directory:?}: {error}").into()),
+        None => Ok(()),
     }
+}
+
+fn exit_code_of(result: Result<u8, Box<dyn Error>>) -> ExitCode {
+    ExitCode::from(result.unwrap_or_else(|error| {
+        report::error(&error.to_string());
+        EXIT_FAILURE
+    }))
 }
 
 fn print_and_succeed(text: &str) -> ExitCode {

@@ -2,12 +2,17 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use crate::output::Style;
 
 const LONG_GRACE: Duration = Duration::from_secs(20);
 const SHORT_GRACE: Duration = Duration::from_millis(200);
 
+fn direct_sinks() -> Sinks {
+    Style::Direct.open().unwrap().0
+}
+
 fn start_shell(script: &str) -> Run {
-    Run::start("sh".as_ref(), &["-c".into(), script.into()], &[]).unwrap()
+    Run::start(&CommandLine::shell(script), &[], direct_sinks()).unwrap()
 }
 
 fn wait_for_file(path: &Path) {
@@ -80,13 +85,14 @@ fn a_dropped_run_leaves_nothing_behind() {
 
 #[test]
 fn a_missing_program_is_an_error() {
-    assert!(Run::start("/no/such/program".as_ref(), &[], &[]).is_err());
+    let command = CommandLine { program: "/no/such/program".into(), arguments: Vec::new() };
+    assert!(Run::start(&command, &[], direct_sinks()).is_err());
 }
 
 #[test]
 fn variables_are_set_and_removed() {
     let environment = [("ADDED", Some("yes".into())), ("HOME", None)];
     let script = "test \"$ADDED\" = yes && test -z \"${HOME+set}\"";
-    let mut run = Run::start("sh".as_ref(), &["-c".into(), script.into()], &environment).unwrap();
+    let mut run = Run::start(&CommandLine::shell(script), &environment, direct_sinks()).unwrap();
     assert!(wait_for_exit(&mut run).success());
 }

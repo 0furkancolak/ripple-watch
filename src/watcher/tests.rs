@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use super::*;
 
 fn start(paths: Vec<PathBuf>) -> Result<FileWatcher, Box<dyn Error>> {
-    let config = cli::Config { paths, ..cli::Config::default() };
+    let config = Rule { paths, ..Rule::default() };
     FileWatcher::start(&Selection::new(&config)?, native_backend(|_| {})?)
 }
 

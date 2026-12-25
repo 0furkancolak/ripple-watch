@@ -1,12 +1,14 @@
 use super::*;
+use crate::ignore_rules::DEFAULT_PATTERNS;
+use crate::rule::OnBusy;
 
 fn parse_words(words: &[&str]) -> Result<Request, String> {
     parse(words.iter().map(OsString::from))
 }
 
-fn parse_config(words: &[&str]) -> Config {
+fn parse_config(words: &[&str]) -> Rule {
     match parse_words(words) {
-        Ok(Request::Watch(config)) => config,
+        Ok(Request::Watch(mut plan)) => plan.rules.remove(0),
         other => panic!("expected a watch request, got {other:?}"),
     }
 }
@@ -16,10 +18,10 @@ fn command_alone_uses_the_defaults() {
     let config = parse_config(&["cargo", "test"]);
 
     assert_eq!(config.paths, [PathBuf::from(".")]);
-    assert_eq!(config.debounce, DEFAULT_DEBOUNCE);
-    assert_eq!(config.grace, DEFAULT_GRACE);
-    assert_eq!(config.program, "cargo");
-    assert_eq!(config.arguments, ["test"]);
+    assert_eq!(config.debounce, Duration::from_millis(100));
+    assert_eq!(config.grace, Duration::from_secs(5));
+    assert_eq!(config.command.program, "cargo");
+    assert_eq!(config.command.arguments, ["test"]);
 }
 
 #[test]
@@ -49,14 +51,14 @@ fn options_are_read_and_repeatable() {
 #[test]
 fn options_after_the_command_belong_to_the_command() {
     let config = parse_config(&["grep", "-w", "--help"]);
-    assert_eq!(config.arguments, ["-w", "--help"]);
+    assert_eq!(config.command.arguments, ["-w", "--help"]);
 }
 
 #[test]
 fn double_dash_ends_the_options() {
     let config = parse_config(&["--", "-odd-name", "--"]);
-    assert_eq!(config.program, "-odd-name");
-    assert_eq!(config.arguments, ["--"]);
+    assert_eq!(config.command.program, "-odd-name");
+    assert_eq!(config.command.arguments, ["--"]);
 }
 
 #[test]
@@ -92,7 +94,7 @@ fn long_options_accept_an_attached_value() {
     assert_eq!(config.ignore_patterns, ["*.log"]);
     assert_eq!(config.debounce, Duration::from_millis(50));
     assert_eq!(config.grace, Duration::ZERO);
-    assert_eq!(config.arguments, ["--x=1"]);
+    assert_eq!(config.command.arguments, ["--x=1"]);
 }
 
 #[test]
@@ -135,5 +137,25 @@ fn behaviour_options_are_read() {
 fn invalid_behaviour_options_are_rejected() {
     for option in ["--on-busy=wait", "--exts=", "--exts=rs,", "--exts=a/b", "--exts=.", "--clear=yes"] {
         assert!(parse_words(&[option, "make"]).is_err(), "{option:?} was accepted");
+    }
+}
+
+#[test]
+fn run_takes_names_and_a_file() {
+    let selected = |config: &str, names: &[&str]| {
+        let names = names.iter().map(|name| name.to_string()).collect();
+        Ok(Request::Run(Selected { config: config.into(), names }))
+    };
+    assert_eq!(parse_words(&["run"]), selected("ripple-watch.toml", &[]));
+    assert_eq!(parse_words(&["run", "a", "--config=x.toml", "b"]), selected("x.toml", &["a", "b"]));
+    assert_eq!(parse_config(&["--", "run", "a"]).command.program, "run");
+    assert!(parse_words(&["run", "--clear"]).unwrap_err().contains("--clear"));
+}
+
+#[test]
+fn a_misplaced_option_is_named_without_its_value() {
+    for words in [&["--token=made-up", "make"][..], &["run", "--token=made-up"]] {
+        let error = parse_words(words).unwrap_err();
+        assert!(error.contains("--token") && !error.contains("made-up"), "{error}");
     }
 }

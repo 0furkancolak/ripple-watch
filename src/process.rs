@@ -1,6 +1,5 @@
 //! Runs the command in its own process group, so that everything it starts can be stopped with it.
 
-use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -8,6 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::changed_paths::Variable;
+use crate::output::Sinks;
+use crate::rule::CommandLine;
 use group::ProcessGroup;
 
 mod group;
@@ -47,8 +48,8 @@ pub enum StopOutcome {
 }
 
 impl Run {
-    pub fn start(program: &OsStr, arguments: &[OsString], environment: &[Variable]) -> io::Result<Self> {
-        let mut command = Command::new(program);
+    pub fn start(command_line: &CommandLine, environment: &[Variable], sinks: Sinks) -> io::Result<Self> {
+        let mut command = Command::new(&command_line.program);
         for (name, value) in environment {
             match value {
                 Some(value) => command.env(name, value),
@@ -56,9 +57,11 @@ impl Run {
             };
         }
         let leader = command
-            .args(arguments)
+            .args(&command_line.arguments)
             // A background process group is suspended when it reads from the terminal.
             .stdin(Stdio::null())
+            .stdout(sinks.stdout)
+            .stderr(sinks.stderr)
             .process_group(0)
             .spawn()?;
         Ok(Self {

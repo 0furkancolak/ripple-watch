@@ -5,7 +5,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::ignore_rules::DEFAULT_PATTERNS;
+use crate::config_file;
+use crate::rule::{self, DefaultIgnores, Order, Plan, Rule};
 
 #[cfg(test)]
 mod tests;
@@ -14,8 +15,10 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_V
 
 pub const USAGE: &str = "\
 Usage: ripple-watch [OPTIONS] [--] COMMAND [ARGS...]
+       ripple-watch run [--config PATH] [NAME...]
 
-Reruns COMMAND when a watched file changes.
+Reruns COMMAND when a watched file changes. `run` takes the rules called NAME, or
+all of them, from ripple-watch.toml or the file given with --config.
 
 What to watch:
   -w, --watch PATH      File or directory to watch, repeatable (default: .)
@@ -45,106 +48,58 @@ RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete.
 In a terminal, press Enter to run COMMAND again.";
 
 /// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 6] = ["--watch", "--ignore", "--exts", "--on-busy", "--debounce", "--grace"];
-const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
-const DEFAULT_GRACE: Duration = Duration::from_secs(5);
-const MAX_MILLISECONDS: u64 = 10 * 60 * 1000;
+const VALUE_OPTIONS: [&str; 7] =
+    ["--watch", "--ignore", "--exts", "--on-busy", "--debounce", "--grace", "--config"];
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
-    Watch(Config),
+    /// The rules given on the command line itself.
+    Watch(Plan),
+    /// Rules from a file.
+    Run(Selected),
     Help,
     Version,
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Config {
-    pub paths: Vec<PathBuf>,
-    pub default_ignores: DefaultIgnores,
-    pub ignore_patterns: Vec<String>,
-    /// Without the leading dot. Empty means that every file counts.
-    pub extensions: Vec<String>,
-    pub wait_for_removed: bool,
-    pub on_busy: OnBusy,
-    pub postpone: bool,
-    pub debounce: Duration,
-    pub grace: Duration,
-    pub clear: bool,
-    pub program: OsString,
-    pub arguments: Vec<OsString>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DefaultIgnores {
-    Enabled,
-    Disabled,
-}
-
-/// What a change does while the command is still running.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum OnBusy {
-    Restart,
-    Queue,
-    Ignore,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            paths: Vec::new(),
-            default_ignores: DefaultIgnores::Enabled,
-            ignore_patterns: Vec::new(),
-            extensions: Vec::new(),
-            wait_for_removed: false,
-            on_busy: OnBusy::Restart,
-            postpone: false,
-            debounce: DEFAULT_DEBOUNCE,
-            grace: DEFAULT_GRACE,
-            clear: false,
-            program: OsString::new(),
-            arguments: Vec::new(),
-        }
-    }
-}
-
-impl Config {
-    /// Later patterns win, so the user's own ones can bring a default back with `!`.
-    pub fn all_ignore_patterns(&self) -> Vec<String> {
-        let defaults: &[&str] = match self.default_ignores {
-            DefaultIgnores::Enabled => &DEFAULT_PATTERNS,
-            DefaultIgnores::Disabled => &[],
-        };
-        defaults.iter().map(|pattern| pattern.to_string()).chain(self.ignore_patterns.clone()).collect()
-    }
-
-    /// Reads one option, taking its value from `values` if it has one.
-    fn apply_option(
-        &mut self,
-        option: &str,
-        values: &mut impl Iterator<Item = OsString>,
-    ) -> Result<(), String> {
-        match option {
-            "-w" | "--watch" => self.paths.push(value_of(option, values)?.into()),
-            "-i" | "--ignore" => self.ignore_patterns.push(text_value_of(option, values)?),
-            "--exts" => self.extensions.extend(extensions_of(option, values)?),
-            "--no-default-ignores" => self.default_ignores = DefaultIgnores::Disabled,
-            "--wait-for-removed" => self.wait_for_removed = true,
-            "--on-busy" => self.on_busy = on_busy_of(option, values)?,
-            "--postpone" => self.postpone = true,
-            "--debounce" => self.debounce = duration_of(option, values)?,
-            "--grace" => self.grace = duration_of(option, values)?,
-            "--clear" => self.clear = true,
-            _ => return Err(format!("unknown option {option:?}")),
-        }
-        Ok(())
-    }
+pub struct Selected {
+    pub config: PathBuf,
+    /// Empty means all rules.
+    pub names: Vec<String>,
 }
 
 pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
-    let mut arguments = arguments.into_iter();
-    let mut config = Config::default();
+    let mut arguments = arguments.into_iter().peekable();
+    if arguments.next_if(|argument| argument == "run").is_some() {
+        return parse_run(arguments);
+    }
+    parse_watch(arguments)
+}
 
-    config.program = loop {
+fn parse_run(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    let mut selected = Selected { config: config_file::DEFAULT_NAME.into(), names: Vec::new() };
+    while let Some(argument) = arguments.next() {
+        let (argument, attached_value) = split_attached_value(argument);
+        let mut values = attached_value.into_iter().chain(arguments.by_ref());
+        match argument.to_str() {
+            Some("-h" | "--help") => return Ok(Request::Help),
+            Some("--config") => selected.config = value_of("--config", &mut values)?.into(),
+            Some(option) if option.starts_with('-') => {
+                return Err(format!(
+                    "{} does not work with run, rules take their options from the file",
+                    name_of(option)
+                ));
+            }
+            Some(name) => selected.names.push(name.to_string()),
+            None => return Err(format!("{argument:?} is not valid UTF-8")),
+        }
+    }
+    Ok(Request::Run(selected))
+}
+
+fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    let mut rule = Rule::default();
+    rule.command.program = loop {
         let argument = arguments.next().ok_or("no command given")?;
         let (argument, attached_value) = split_attached_value(argument);
         let mut values = attached_value.into_iter().chain(arguments.by_ref());
@@ -152,19 +107,39 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Request, S
             Some("-h" | "--help") => return Ok(Request::Help),
             Some("-V" | "--version") => return Ok(Request::Version),
             Some("--") => break values.next().ok_or("no command given")?,
-            Some(option) if option.starts_with('-') => config.apply_option(option, &mut values)?,
+            Some(option) if option.starts_with('-') => apply_option(&mut rule, option, &mut values)?,
             _ => break argument,
         }
     };
-    config.arguments = arguments.collect();
+    rule.command.arguments = arguments.collect();
+    Ok(Request::Watch(Plan { rules: vec![rule.finish()?], order: Order::default() }))
+}
 
-    if config.program.is_empty() {
-        return Err("the command is empty".into());
+/// Reads one option, taking its value from `values` if it has one.
+fn apply_option(
+    rule: &mut Rule,
+    option: &str,
+    values: &mut impl Iterator<Item = OsString>,
+) -> Result<(), String> {
+    match option {
+        "-w" | "--watch" => rule.paths.push(value_of(option, values)?.into()),
+        "-i" | "--ignore" => rule.ignore_patterns.push(text_value_of(option, values)?),
+        "--exts" => rule.extensions.extend(extensions_of(option, values)?),
+        "--no-default-ignores" => rule.default_ignores = DefaultIgnores::Disabled,
+        "--wait-for-removed" => rule.wait_for_removed = true,
+        "--on-busy" => rule.on_busy = parsed_value_of(option, values, rule::parse_on_busy)?,
+        "--postpone" => rule.postpone = true,
+        "--debounce" => rule.debounce = parsed_value_of(option, values, parse_duration)?,
+        "--grace" => rule.grace = parsed_value_of(option, values, parse_duration)?,
+        "--clear" => rule.clear = true,
+        _ => return Err(format!("unknown option {}", name_of(option))),
     }
-    if config.paths.is_empty() {
-        config.paths.push(PathBuf::from("."));
-    }
-    Ok(Request::Watch(config))
+    Ok(())
+}
+
+/// Without an attached value, which may be a secret that was meant for the command.
+fn name_of(option: &str) -> String {
+    format!("{:?}", option.split_once('=').map_or(option, |(name, _)| name))
 }
 
 /// Splits `--watch=src`. Anything else stays whole, so that `--help=1` is an unknown option.
@@ -190,35 +165,19 @@ fn text_value_of(option: &str, arguments: &mut impl Iterator<Item = OsString>) -
         .map_err(|value| format!("{option}: {value:?} is not valid UTF-8"))
 }
 
-fn duration_of(option: &str, arguments: &mut impl Iterator<Item = OsString>) -> Result<Duration, String> {
-    let text = text_value_of(option, arguments)?;
-    text.parse()
-        .ok()
-        .filter(|milliseconds| *milliseconds <= MAX_MILLISECONDS)
-        .map(Duration::from_millis)
-        .ok_or_else(|| format!("{option}: {text:?} is not a number of milliseconds up to {MAX_MILLISECONDS}"))
+fn parsed_value_of<T>(
+    option: &str,
+    values: &mut impl Iterator<Item = OsString>,
+    parse: impl Fn(&str) -> Result<T, String>,
+) -> Result<T, String> {
+    parse(&text_value_of(option, values)?).map_err(|problem| format!("{option}: {problem}"))
 }
 
-fn on_busy_of(option: &str, values: &mut impl Iterator<Item = OsString>) -> Result<OnBusy, String> {
-    match text_value_of(option, values)?.as_str() {
-        "restart" => Ok(OnBusy::Restart),
-        "queue" => Ok(OnBusy::Queue),
-        "ignore" => Ok(OnBusy::Ignore),
-        other => Err(format!("{option}: {other:?} is not one of restart, queue, ignore")),
-    }
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let milliseconds = text.parse().map_err(|_| format!("{text:?} is not a number of milliseconds"))?;
+    rule::duration_from(milliseconds)
 }
 
 fn extensions_of(option: &str, values: &mut impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
-    let list = text_value_of(option, values)?;
-    let extensions = list.split(',').map(|extension| extension.strip_prefix('.').unwrap_or(extension));
-    extensions
-        .map(|extension| match extension {
-            // Only the part after the last dot is an extension, `tar.gz` would never match.
-            "" => Err(format!("{option}: {list:?} contains an empty extension")),
-            _ if extension.contains(['.', '/']) => {
-                Err(format!("{option}: {extension:?} is not an extension"))
-            }
-            _ => Ok(extension.to_string()),
-        })
-        .collect()
+    parsed_value_of(option, values, |list| list.split(',').map(rule::parse_extension).collect())
 }

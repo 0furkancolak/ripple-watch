@@ -1,24 +1,22 @@
-//! The main loop: waits for changes and decides when the command runs again.
+//! The main loop of one rule: waits for changes and decides when its command runs again.
 
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::{Event, Watcher};
-use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
-use signal_hook::iterator::Signals;
+use notify::Event;
 
 use crate::changed_paths::ChangedPaths;
-use crate::cli::{Config, OnBusy};
 use crate::debounce::Debounce;
-use crate::keyboard;
 use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
+use crate::output::Style;
 use crate::report;
+use crate::rule::{OnBusy, Rule};
 use crate::runner::Runner;
+use crate::shared::{Member, TurnState};
 use crate::suggestion;
-use crate::watcher::{self, Change, FileWatcher, Selection};
+use crate::watcher::{self, Backend, Change, FileWatcher, Selection};
 
 #[cfg(test)]
 mod tests;
@@ -29,29 +27,29 @@ const RUN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const DIRECTORY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// Later events are always trusted, so that a file server with a slow clock does no lasting harm.
 const LATE_EVENT_WINDOW: Duration = Duration::from_secs(2);
-/// Shells report a process ended by signal N as 128 + N.
-const SIGNAL_EXIT_BASE: u8 = 128;
+/// How often a rule asks whether it is its turn.
+const TURN_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 
-enum Message {
+pub enum Message {
     File(notify::Result<Event>),
     /// Only wakes the loop, which then looks at the command.
     ChildEnded,
     /// The user asked for a run.
     RunNow,
-    Quit(u8),
+    Quit,
 }
 
 enum Flow {
     Continue,
-    /// Leave with this exit code.
-    Quit(u8),
+    Quit,
 }
 
 /// Connects a new watcher to `Session::messages`.
-type NewBackend = Box<dyn Fn() -> notify::Result<Box<dyn Watcher>>>;
+type NewBackend = Box<dyn Fn() -> notify::Result<Backend> + Send>;
 
-struct Session<'a> {
-    config: &'a Config,
+pub struct Session<'a> {
+    rule: &'a Rule,
+    member: Member<'a>,
     selection: Selection,
     messages: Receiver<Message>,
     new_backend: NewBackend,
@@ -63,17 +61,22 @@ struct Session<'a> {
     /// Set while the next run is held back because of a suspected loop.
     paused_until: Option<Instant>,
     run_now: bool,
+    /// Set while the next run waits for the commands of other rules.
+    waits_for_turn: bool,
     /// What changed since the latest start.
     changed: ChangedPaths,
     runner: Runner<'a>,
 }
 
-/// Watches until a signal arrives and returns the exit code for it.
-pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
-    let (sender, messages) = mpsc::channel();
-    forward_signals(sender.clone())?;
-    let selection = Selection::new(config)?;
-    let keyboard_sender = sender.clone();
+/// Starts watching for the rule. The sender is the inbox of the session.
+pub fn open<'a>(
+    rule: &'a Rule,
+    member: Member<'a>,
+    style: Style,
+) -> Result<(Sender<Message>, Session<'a>), Box<dyn Error>> {
+    let (inbox, messages) = mpsc::channel();
+    let selection = Selection::new(rule)?;
+    let sender = inbox.clone();
     let new_backend = move || {
         let sender = sender.clone();
         watcher::native_backend(move |event| {
@@ -81,92 +84,75 @@ pub fn run(config: &Config) -> Result<u8, Box<dyn Error>> {
             let _ = sender.send(Message::File(event));
         })
     };
-    let session = Session::new(config, selection, Box::new(new_backend), messages, LATE_EVENT_WINDOW)?;
-    if keyboard::is_available() {
-        keyboard::listen(move || keyboard_sender.send(Message::RunNow).is_ok());
-        report::info("press Enter to run again");
-    }
-    session.run()
-}
-
-fn forward_signals(sender: Sender<Message>) -> std::io::Result<()> {
-    let mut signals = Signals::new([SIGCHLD, SIGINT, SIGQUIT, SIGTERM, SIGHUP])?;
-    thread::spawn(move || {
-        for signal in signals.forever() {
-            let message = match signal {
-                SIGCHLD => Message::ChildEnded,
-                _ => Message::Quit(SIGNAL_EXIT_BASE.saturating_add(signal as u8)),
-            };
-            if sender.send(message).is_err() {
-                return;
-            }
-        }
-    });
-    Ok(())
+    let runner = Runner::new(rule, member, style, LATE_EVENT_WINDOW);
+    let session = Session::new(rule, member, selection, Box::new(new_backend), messages, runner)?;
+    Ok((inbox, session))
 }
 
 impl<'a> Session<'a> {
     fn new(
-        config: &'a Config,
+        rule: &'a Rule,
+        member: Member<'a>,
         selection: Selection,
         new_backend: NewBackend,
         messages: Receiver<Message>,
-        late_event_window: Duration,
+        runner: Runner<'a>,
     ) -> Result<Self, Box<dyn Error>> {
         let watcher = FileWatcher::start(&selection, new_backend()?)?;
         Ok(Self {
-            config,
+            rule,
+            member,
             selection,
             messages,
             new_backend,
             watcher,
             missing_directory: None,
-            debounce: Debounce::new(config.debounce),
+            debounce: Debounce::new(rule.debounce),
             loop_guard: LoopGuard::default(),
             paused_until: None,
             run_now: false,
+            waits_for_turn: false,
             changed: ChangedPaths::default(),
-            runner: Runner::new(config, late_event_window),
+            runner,
         })
     }
 
-    fn run(mut self) -> Result<u8, Box<dyn Error>> {
+    pub fn run(mut self) -> Result<(), Box<dyn Error>> {
         let result = self.watch();
         self.runner.stop();
         result
     }
 
-    fn watch(&mut self) -> Result<u8, Box<dyn Error>> {
-        let mut flow = self.start_first_run()?;
+    fn watch(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.rule.postpone {
+            report::info("waiting for a change");
+        } else {
+            self.run_now = true;
+        }
         loop {
-            if let Flow::Quit(exit_code) = flow {
-                return Ok(exit_code);
+            if let Flow::Quit = self.advance()? {
+                return Ok(());
             }
             match self.next_message()? {
-                Some(Message::Quit(exit_code)) => return Ok(exit_code),
+                Some(Message::Quit) => return Ok(()),
                 Some(Message::File(event)) => self.handle_event(event)?,
                 Some(Message::ChildEnded) => {}
                 Some(Message::RunNow) => self.run_now = true,
                 None => self.check_directories()?,
             }
             self.runner.check();
-            flow = self.advance()?;
         }
-    }
-
-    fn start_first_run(&mut self) -> Result<Flow, Box<dyn Error>> {
-        if self.config.postpone {
-            report::info("waiting for a change");
-            return Ok(Flow::Continue);
-        }
-        self.start_run()
     }
 
     /// Waits for a message until there is something else to do.
     fn next_message(&self) -> Result<Option<Message>, RecvTimeoutError> {
         let check_interval =
             if self.runner.is_active() { RUN_POLL_INTERVAL } else { DIRECTORY_CHECK_INTERVAL };
-        let timeout = self.time_until_next_step().map_or(check_interval, |time| time.min(check_interval));
+        let timeout = match self.time_until_next_step() {
+            Some(_) if self.waits_for_turn => TURN_CHECK_INTERVAL,
+            Some(time) => time.min(check_interval),
+            None => check_interval,
+        };
         match self.messages.recv_timeout(timeout) {
             Ok(message) => Ok(Some(message)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
@@ -185,25 +171,46 @@ impl<'a> Session<'a> {
         match self.paused_until {
             Some(end) => Some(end.saturating_duration_since(now)),
             // The end of the command wakes the loop.
-            None if self.config.on_busy == OnBusy::Queue && self.runner.is_busy() => None,
+            None if self.rule.on_busy == OnBusy::Queue && self.runner.is_busy() => None,
             None => self.debounce.remaining(now),
         }
     }
 
     /// Takes the step that is due, if any.
     fn advance(&mut self) -> Result<Flow, Box<dyn Error>> {
-        if self.time_until_next_step() != Some(Duration::ZERO) {
-            return Ok(Flow::Continue);
+        let flow = match self.time_until_next_step() {
+            Some(Duration::ZERO) => self.take_step()?,
+            _ => Flow::Continue,
+        };
+        self.member.update_turn(self.turn_state());
+        Ok(flow)
+    }
+
+    fn turn_state(&self) -> TurnState {
+        let is_held_back = self.missing_directory.is_some() || self.paused_until.is_some();
+        if self.runner.is_busy() {
+            TurnState::Running
+        } else if self.waits_for_turn || self.run_now || (self.debounce.is_pending() && !is_held_back) {
+            TurnState::Waiting
+        } else {
+            TurnState::Idle
         }
+    }
+
+    fn take_step(&mut self) -> Result<Flow, Box<dyn Error>> {
         self.check_directories()?;
         if self.missing_directory.is_some() && !self.run_now {
+            return Ok(Flow::Continue);
+        }
+        let unprocessed = self.runner.stop();
+        self.changed.merge(unprocessed);
+        self.waits_for_turn = !self.member.try_take_turn();
+        if self.waits_for_turn {
             return Ok(Flow::Continue);
         }
         if self.paused_until.is_some() {
             return self.start_run();
         }
-        let unprocessed = self.runner.stop();
-        self.changed.merge(unprocessed);
         if self.run_now {
             self.loop_guard.reset();
             return self.start_run();
@@ -246,7 +253,7 @@ impl<'a> Session<'a> {
         if self.missing_directory.is_none()
             && let Some(directory) = self.watcher.lost_directory()
         {
-            if !self.config.wait_for_removed {
+            if !self.rule.wait_for_removed {
                 return Err(format!("{directory:?} was removed or replaced, cannot watch it").into());
             }
             report::info(&format!("{directory:?} was removed or replaced, waiting for it to come back"));
@@ -288,15 +295,14 @@ impl<'a> Session<'a> {
         let Some(change) = self.read_event(event)?.and_then(|change| self.keep_news(change)) else {
             return Ok(());
         };
-        if self.is_made_by_command(&change) {
-            if self.paused_until.is_some() {
-                // The run after the pause sees it anyway.
-                return Ok(());
+        match self.command_start_before(&change) {
+            Some(start) if self.paused_until.is_none() => self.record_disturbance(&change, start),
+            // The run after the pause sees it anyway.
+            Some(_) if self.is_expected_during_pause(&change) => return Ok(()),
+            _ => {
+                self.loop_guard.reset();
+                self.paused_until = None;
             }
-            self.record_disturbance(&change);
-        } else {
-            self.loop_guard.reset();
-            self.paused_until = None;
         }
         if !self.debounce.is_pending() {
             report_change(&change);
@@ -318,7 +324,7 @@ impl<'a> Session<'a> {
 
     /// Removes what the current run has seen already, or what does not count while it is busy.
     fn keep_news(&self, change: Change) -> Option<Change> {
-        let drops_when_busy = self.config.on_busy == OnBusy::Ignore;
+        let drops_when_busy = self.rule.on_busy == OnBusy::Ignore;
         match change {
             Change::Unknown if drops_when_busy && self.runner.is_busy() => None,
             Change::Unknown => Some(change),
@@ -332,20 +338,33 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Only a guess while the command is active, the loop guard looks for the repetition.
-    fn is_made_by_command(&self, change: &Change) -> bool {
+    /// The start of the command, of this rule or another one, that may have made the change. Only a
+    /// guess while a command is active, the loop guard looks for the repetition.
+    fn command_start_before(&self, change: &Change) -> Option<Instant> {
+        let Change::Paths { reported, .. } = change else {
+            return None;
+        };
+        let starts: Option<Vec<Instant>> = reported
+            .iter()
+            .map(|path| self.member.shared.activity.latest_start_before_change_of(path))
+            .collect();
+        starts?.into_iter().max()
+    }
+
+    /// While the command of another rule keeps running, only the change itself can tell the user's
+    /// work from a loop.
+    fn is_expected_during_pause(&self, change: &Change) -> bool {
         match change {
             Change::Paths { reported, .. } => {
-                reported.iter().all(|path| self.runner.was_active_at_change_of(path))
+                !self.member.shared.activity.is_any_active() || self.loop_guard.suspects(reported)
             }
             Change::Unknown => false,
         }
     }
 
-    fn record_disturbance(&mut self, change: &Change) {
+    fn record_disturbance(&mut self, change: &Change, start: Instant) {
         if let Change::Paths { reported, .. } = change {
-            let time = self.runner.time_since_start();
-            reported.iter().for_each(|path| self.loop_guard.record(path, time));
+            reported.iter().for_each(|path| self.loop_guard.record(path, start.elapsed()));
         }
     }
 
@@ -361,8 +380,8 @@ impl<'a> Session<'a> {
         self.paused_until = None;
         self.run_now = false;
         self.runner.prepare_start();
-        if let Flow::Quit(exit_code) = self.discard_seen_changes()? {
-            return Ok(Flow::Quit(exit_code));
+        if let Flow::Quit = self.discard_seen_changes()? {
+            return Ok(Flow::Quit);
         }
         self.runner.start(std::mem::take(&mut self.changed));
         Ok(Flow::Continue)
@@ -373,7 +392,7 @@ impl<'a> Session<'a> {
     fn discard_seen_changes(&mut self) -> Result<Flow, Box<dyn Error>> {
         while let Ok(message) = self.messages.try_recv() {
             match message {
-                Message::Quit(exit_code) => return Ok(Flow::Quit(exit_code)),
+                Message::Quit => return Ok(Flow::Quit),
                 Message::ChildEnded | Message::RunNow => {}
                 Message::File(event) => {
                     if let Some(change) = self.read_event(event)? {

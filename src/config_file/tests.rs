@@ -1,0 +1,60 @@
+use std::time::Duration;
+
+use super::*;
+use crate::rule::OnBusy;
+
+#[test]
+fn every_key_reaches_the_rule() {
+    let plan = parse(
+        r#"
+        order = "sequential"
+        [[rule]]
+        name = "build"
+        watch = ["src", "Cargo.toml"]
+        ignore = ["*.log"]
+        exts = [".rs", "toml"]
+        default-ignores = false
+        wait-for-removed = true
+        on-busy = "queue"
+        postpone = true
+        debounce = 20
+        grace = 30
+        clear = true
+        command = ["cargo", "build"]
+        "#,
+    )
+    .unwrap();
+    let expected = Rule {
+        name: Some("build".into()),
+        paths: vec!["src".into(), "Cargo.toml".into()],
+        ignore_patterns: vec!["*.log".into()],
+        extensions: vec!["rs".into(), "toml".into()],
+        default_ignores: DefaultIgnores::Disabled,
+        wait_for_removed: true,
+        on_busy: OnBusy::Queue,
+        postpone: true,
+        debounce: Duration::from_millis(20),
+        grace: Duration::from_millis(30),
+        clear: true,
+        command: CommandLine { program: "cargo".into(), arguments: vec!["build".into()] },
+    };
+    assert_eq!(plan, Plan { rules: vec![expected], order: Order::Sequential });
+}
+
+#[test]
+fn a_string_is_a_shell_command() {
+    let plan = parse("[[rule]]\nname = \"a\"\ncommand = \"a && b\"\n").unwrap();
+    assert_eq!(plan.rules[0].command, CommandLine::shell("a && b"));
+    assert_eq!(plan.rules[0].paths, [PathBuf::from(".")]);
+    assert_eq!(plan.order, Order::Parallel);
+}
+
+#[test]
+fn large_input_is_rejected() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "#".repeat(MAX_BYTES as usize + 1)).unwrap();
+    assert!(load(file.path(), &[]).unwrap_err().contains("larger"));
+    let rules: String =
+        (0..=MAX_RULES).map(|index| format!("[[rule]]\nname = \"r{index}\"\ncommand = \"true\"\n")).collect();
+    assert!(parse(&rules).unwrap_err().contains("more than"));
+}

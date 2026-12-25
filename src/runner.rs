@@ -6,41 +6,46 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::changed_paths::ChangedPaths;
-use crate::cli::Config;
+use crate::output::{Capture, Style};
 use crate::process::{Run, StopOutcome};
 use crate::report;
+use crate::rule::Rule;
+use crate::shared::Member;
 use crate::start_mark::{self, StartMark};
 
 /// Clears the screen and the scrollback and moves to the top left corner.
 const CLEAR_TERMINAL: &str = "\x1b[2J\x1b[3J\x1b[H";
 
 pub struct Runner<'a> {
-    config: &'a Config,
+    rule: &'a Rule,
+    member: Member<'a>,
+    style: Style,
     late_event_window: Duration,
     start_mark: StartMark,
     started: Instant,
-    /// The latest moment at which something of an earlier run was still active.
-    active_until: Option<SystemTime>,
-    /// The same for the command itself, without background processes that it leaves behind.
+    /// The latest moment at which an earlier command ran, apart from what it left in the background.
     busy_until: Option<SystemTime>,
     is_busy: bool,
     /// Changes given to a run that has not finished on its own yet.
     unprocessed: ChangedPaths,
     run: Option<Run>,
+    capture: Capture,
 }
 
 impl<'a> Runner<'a> {
-    pub fn new(config: &'a Config, late_event_window: Duration) -> Self {
+    pub fn new(rule: &'a Rule, member: Member<'a>, style: Style, late_event_window: Duration) -> Self {
         Self {
-            config,
+            rule,
+            member,
+            style,
             late_event_window,
             start_mark: StartMark::place(late_event_window),
             started: Instant::now(),
-            active_until: None,
             busy_until: None,
             is_busy: false,
             unprocessed: ChangedPaths::default(),
             run: None,
+            capture: Capture::default(),
         }
     }
 
@@ -52,18 +57,9 @@ impl<'a> Runner<'a> {
         self.is_busy
     }
 
-    pub fn time_since_start(&self) -> Duration {
-        self.started.elapsed()
-    }
-
     /// True if the change is older than the latest start, so that run has already seen it.
     pub fn has_seen(&self, path: &Path) -> bool {
         self.start_mark.is_later_than_change_of(path)
-    }
-
-    /// True if the path was changed while the command was active, even if that is reported late.
-    pub fn was_active_at_change_of(&self, path: &Path) -> bool {
-        self.is_active() || changed_before(path, self.active_until)
     }
 
     pub fn was_busy_at_change_of(&self, path: &Path) -> bool {
@@ -76,21 +72,28 @@ impl<'a> Runner<'a> {
     }
 
     pub fn start(&mut self, changed: ChangedPaths) {
-        if self.config.clear {
+        if self.rule.clear {
             clear_terminal();
         }
-        let program = &self.config.program;
+        let program = &self.rule.command.program;
         report::info(&format!("running {}", describe_program(program)));
         self.started = Instant::now();
-        match Run::start(program, &self.config.arguments, &changed.to_environment()) {
-            Ok(run) => {
-                self.run = Some(run);
+        match self.start_process(&changed) {
+            Ok(()) => {
                 self.is_busy = true;
+                self.member.set_active();
             }
             // The next change may bring the program back, for example a script or a build result.
             Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
         }
         self.unprocessed = changed;
+    }
+
+    fn start_process(&mut self, changed: &ChangedPaths) -> io::Result<()> {
+        let (sinks, capture) = self.style.open()?;
+        self.run = Some(Run::start(&self.rule.command, &changed.to_environment(), sinks)?);
+        self.capture = capture;
+        Ok(())
     }
 
     /// Notices and reports the end of the command.
@@ -101,6 +104,7 @@ impl<'a> Runner<'a> {
         match run.take_exit_status() {
             Ok(None) => {}
             Ok(Some(status)) => {
+                self.capture.drain();
                 report::info(&format!("command ended: {status} after {:.1?}", self.started.elapsed()));
                 self.unprocessed = ChangedPaths::default();
                 self.set_idle();
@@ -126,7 +130,9 @@ impl<'a> Runner<'a> {
     }
 
     fn stop_run(&mut self, run: Run) {
-        match run.stop(self.config.grace) {
+        let outcome = run.stop(self.rule.grace);
+        self.capture.drain();
+        match outcome {
             StopOutcome::Terminated => report::info("previous run stopped"),
             StopOutcome::Killed => report::info("previous run killed after the grace period"),
             StopOutcome::Survived => {
@@ -146,7 +152,7 @@ impl<'a> Runner<'a> {
     fn set_inactive(&mut self) {
         self.set_idle();
         self.run = None;
-        self.active_until = Some(SystemTime::now());
+        self.member.set_inactive();
     }
 }
 

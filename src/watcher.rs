@@ -9,8 +9,8 @@ use std::time::SystemTime;
 use ignore::gitignore::Gitignore;
 use notify::{Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::cli;
 use crate::ignore_rules::{self, IgnoreRules};
+use crate::rule::Rule;
 
 mod arrivals;
 mod extensions;
@@ -38,8 +38,11 @@ pub struct Selection {
     extensions: Extensions,
 }
 
+/// Moves to the thread of its rule.
+pub type Backend = Box<dyn Watcher + Send>;
+
 pub struct FileWatcher {
-    backend: Box<dyn Watcher>,
+    backend: Backend,
     extensions: Extensions,
     roots: Vec<Root>,
 }
@@ -80,12 +83,12 @@ pub enum Change {
 }
 
 impl Selection {
-    pub fn new(config: &cli::Config) -> Result<Self, Box<dyn Error>> {
+    pub fn new(rule: &Rule) -> Result<Self, Box<dyn Error>> {
         let base = std::env::current_dir()?.canonicalize()?;
-        let ignored = ignore_rules::compile_patterns(&config.all_ignore_patterns(), &base)
+        let ignored = ignore_rules::compile_patterns(&rule.all_ignore_patterns(), &base)
             .map_err(|error| format!("invalid ignore pattern: {error}"))?;
-        let paths = config.paths.iter().map(|path| base.join(path)).collect();
-        Ok(Self { base, paths, ignored, extensions: Extensions::new(&config.extensions) })
+        let paths = rule.paths.iter().map(|path| base.join(path)).collect();
+        Ok(Self { base, paths, ignored, extensions: Extensions::new(&rule.extensions) })
     }
 
     pub fn base(&self) -> &Path {
@@ -98,14 +101,14 @@ impl Selection {
 }
 
 /// Connects to the operating system's notifications.
-pub fn native_backend(handler: impl EventHandler) -> notify::Result<Box<dyn Watcher>> {
+pub fn native_backend(handler: impl EventHandler) -> notify::Result<Backend> {
     // FSEvents on macOS does not follow links either.
     let config = notify::Config::default().with_follow_symlinks(false);
     Ok(Box::new(RecommendedWatcher::new(handler, config)?))
 }
 
 impl FileWatcher {
-    pub fn start(selection: &Selection, mut backend: Box<dyn Watcher>) -> Result<Self, Box<dyn Error>> {
+    pub fn start(selection: &Selection, mut backend: Backend) -> Result<Self, Box<dyn Error>> {
         let mut roots = selection
             .paths
             .iter()

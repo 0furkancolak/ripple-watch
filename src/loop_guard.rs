@@ -71,6 +71,16 @@ impl LoopGuard {
         }
     }
 
+    /// True if a change of these paths fits the suspicion, so that it says nothing new.
+    pub fn suspects(&self, paths: &[PathBuf]) -> bool {
+        let is_known = |path| self.rounds.iter().any(|round| round.paths.contains(path));
+        match self.find_cause() {
+            Some(Cause::SamePath(_)) => paths.iter().all(is_known),
+            Some(Cause::ChangingPaths(_)) => true,
+            None => false,
+        }
+    }
+
     /// Call when the command is certainly not the reason for the next run.
     pub fn reset(&mut self) {
         *self = Self::default();
