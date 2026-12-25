@@ -5,9 +5,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::completions::{SUBCOMMANDS, Shell};
 use crate::config_file;
+use crate::options::{self, OPTIONS, OptionSpec, Scope, Value};
 use crate::rule::{
-    self, ChangeKind, CommandLine, DefaultIgnores, Options, Order, Placeholders, Plan, Purpose, Rule,
+    self, ChangeKind, CommandLine, DefaultIgnores, LogTarget, Options, Order, Placeholders, Plan, Purpose,
+    Rule,
 };
 use crate::signal::Signal;
 
@@ -18,10 +21,13 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_V
 
 pub const USAGE: &str = "\
 Usage: ripple-watch [OPTIONS] [--] COMMAND [ARGS...]
-       ripple-watch run [--config PATH] [--summary | --list | --explain PATH] [NAME...]
+       ripple-watch run [--config PATH] [OPTIONS] [NAME...]
+       ripple-watch init | check [--config PATH] | completions bash|zsh|fish
 
 Reruns COMMAND when a watched file changes. `run` takes the rules called NAME, or
-all of them, from ripple-watch.toml or the file given with --config.
+all of them, from ripple-watch.toml or the file given with --config, and accepts the
+options in the last group. `init` writes a first file, `check` looks for mistakes in
+it, and `completions` prints a script for the shell.
 
 What to watch:
   -w, --watch PATH      File or directory to watch, repeatable (default: .)
@@ -51,7 +57,7 @@ How to stop COMMAND:
 
 After a run:
       --on-success SCRIPT
-                        Give this to `sh -c` when COMMAND ends with status 0
+                        Run this in a shell when COMMAND ends with status 0
       --on-failure SCRIPT
                         The same for any other end, except for being restarted
       --notify          Show a desktop notification for a failure and the recovery
@@ -59,12 +65,15 @@ After a run:
 
 Other:
       --clear           Clear the terminal before every run
-      --list            Show the watched files instead of running COMMAND
+      --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
+  -V, --version         Show the version
+
+With COMMAND or with `run`:
+      --list            Show the watched files instead of running anything
       --explain PATH    Tell why a file is watched or not
       --summary         Sum the latest runs up before leaving
-      --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
+      --json PATH       Append events to this file as JSON lines, - means stdout
   -h, --help            Show this help
-  -V, --version         Show the version
 
 {path}, {dir} and {name} in ARGS stand for the changed files, with one argument each.
 COMMAND finds the changed paths in RIPPLE_WATCH_CHANGED_PATHS, one per line.
@@ -72,34 +81,17 @@ RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete. SCRIPT gets the sa
 and the result in RIPPLE_WATCH_EXIT_CODE and RIPPLE_WATCH_DURATION_MS.
 In a terminal, press Enter to run COMMAND again or h for the other keys.";
 
-/// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 15] = [
-    "--watch",
-    "--ignore",
-    "--exts",
-    "--on-busy",
-    "--debounce",
-    "--grace",
-    "--config",
-    "--signal",
-    "--reload-signal",
-    "--timeout",
-    "--on-success",
-    "--on-failure",
-    "--poll",
-    "--events",
-    "--explain",
-];
-
-/// Work with `run` as well.
-const SHARED_OPTIONS: [&str; 3] = ["--summary", "--list", "--explain"];
-
 #[derive(Debug, PartialEq)]
 pub enum Request {
     /// The rules given on the command line itself.
     Watch(Plan),
     /// Rules from a file.
     Run(Selected),
+    /// Write a first file with rules.
+    Init,
+    /// Look for mistakes in this file.
+    Check(PathBuf),
+    Completions(Shell),
     Help,
     Version,
 }
@@ -114,10 +106,41 @@ pub struct Selected {
 
 pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
     let mut arguments = arguments.into_iter().peekable();
-    if arguments.next_if(|argument| argument == "run").is_some() {
-        return parse_run(arguments);
+    // Only in the first place, so that `ripple-watch -- run` still starts a program called run.
+    let subcommand = arguments.next_if(|argument| SUBCOMMANDS.iter().any(|(name, _)| argument == name));
+    match subcommand.as_deref().and_then(OsStr::to_str) {
+        Some("run") => parse_run(arguments),
+        Some("init") => parse_init(arguments),
+        Some("check") => parse_check(arguments),
+        Some("completions") => parse_completions(arguments),
+        _ => parse_watch(arguments),
     }
-    parse_watch(arguments)
+}
+
+fn parse_init(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    match arguments.next() {
+        None => Ok(Request::Init),
+        Some(argument) if argument == "-h" || argument == "--help" => Ok(Request::Help),
+        Some(_) => Err("init takes no arguments".into()),
+    }
+}
+
+fn parse_check(arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    match parse_run(arguments)? {
+        Request::Run(selected) if selected.names.is_empty() && selected.options == Options::default() => {
+            Ok(Request::Check(selected.config))
+        }
+        Request::Run(_) => Err("check only takes --config".into()),
+        other => Ok(other),
+    }
+}
+
+fn parse_completions(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
+    let shell = text_value_of("completions", &mut arguments)?;
+    if shell == "-h" || shell == "--help" {
+        return Ok(Request::Help);
+    }
+    Shell::parse(&shell).map(Request::Completions)
 }
 
 fn parse_run(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
@@ -175,7 +198,7 @@ fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request,
 }
 
 fn is_shared(option: &str) -> bool {
-    SHARED_OPTIONS.contains(&option)
+    options::find(option).is_some_and(|option| option.scope == Scope::Shared)
 }
 
 fn apply_shared_option(
@@ -186,10 +209,15 @@ fn apply_shared_option(
     match option {
         "--summary" => options.summary = true,
         "--list" => options.purpose = Purpose::List,
+        "--json" => options.json = Some(log_target_of(value_of(option, values)?)),
         "--explain" => options.purpose = Purpose::Explain(value_of(option, values)?.into()),
         _ => return Err(format!("unknown option {}", name_of(option))),
     }
     Ok(())
+}
+
+fn log_target_of(value: OsString) -> LogTarget {
+    if value == "-" { LogTarget::Stdout } else { LogTarget::File(value.into()) }
 }
 
 /// Reads one option, taking its value from `values` if it has one.
@@ -244,7 +272,8 @@ fn split_attached_value(argument: OsString) -> (OsString, Option<OsString>) {
         return (argument, None);
     };
     let (name, value) = (&bytes[..position], &bytes[position + 1..]);
-    if !VALUE_OPTIONS.iter().any(|option| option.as_bytes() == name) {
+    let takes_value = |option: &OptionSpec| option.long.as_bytes() == name && option.value != Value::None;
+    if !OPTIONS.iter().any(takes_value) {
         return (argument, None);
     }
     (OsStr::from_bytes(name).into(), Some(OsStr::from_bytes(value).into()))

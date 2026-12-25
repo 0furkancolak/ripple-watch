@@ -1,15 +1,19 @@
 mod change_kinds;
 mod changed_paths;
 mod cli;
+mod completions;
 mod config_file;
 mod debounce;
+mod event_log;
 mod history;
 mod ignore_rules;
 mod inspection;
+mod json;
 mod keyboard;
 mod label;
 mod loop_guard;
 mod notification;
+mod options;
 mod outcome;
 mod output;
 mod placeholders;
@@ -21,6 +25,7 @@ mod session;
 mod shared;
 mod signal;
 mod start_mark;
+mod starter_file;
 mod suggestion;
 mod supervisor;
 mod terminal;
@@ -35,6 +40,7 @@ use std::process::ExitCode;
 use cli::{Request, Selected};
 use rule::{Plan, Purpose};
 
+const EXIT_SUCCESS: u8 = 0;
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
@@ -42,6 +48,9 @@ fn main() -> ExitCode {
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Request::Watch(plan)) => exit_code_of(serve(&plan)),
         Ok(Request::Run(selected)) => run_from_file(selected),
+        Ok(Request::Init) => write_starter_file(),
+        Ok(Request::Check(config)) => check_file(&config),
+        Ok(Request::Completions(shell)) => print_and_succeed(&completions::script_for(shell)),
         Ok(Request::Help) => print_and_succeed(cli::USAGE),
         Ok(Request::Version) => print_and_succeed(cli::VERSION),
         Err(error) => {
@@ -61,8 +70,8 @@ fn run_from_file(selected: Selected) -> ExitCode {
         }
     };
     // The paths in the file are relative to it, those on the command line are not.
-    if let (Purpose::Explain(path), Ok(directory)) = (&mut plan.options.purpose, invoked_from) {
-        *path = directory.join(&path);
+    if let Ok(directory) = invoked_from {
+        plan.options.resolve_paths(&directory);
     }
     exit_code_of(enter_directory_of(&selected.config).and_then(|()| serve(&plan)))
 }
@@ -73,6 +82,36 @@ fn serve(plan: &Plan) -> Result<u8, Box<dyn Error>> {
         Purpose::List => inspection::list(plan),
         Purpose::Explain(path) => inspection::explain(plan, path),
     }
+}
+
+fn write_starter_file() -> ExitCode {
+    match starter_file::write() {
+        Ok(()) => {
+            report::info(&format!(
+                "wrote {}, you can start it with ripple-watch run",
+                config_file::DEFAULT_NAME
+            ));
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            report::error(&format!("cannot write {}: {error}", config_file::DEFAULT_NAME));
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+fn check_file(config: &Path) -> ExitCode {
+    let plan = match config_file::load(config, &[]) {
+        Ok(plan) => plan,
+        Err(error) => {
+            report::error(&error);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    exit_code_of(enter_directory_of(config).map(|()| match inspection::check(&plan) {
+        true => EXIT_SUCCESS,
+        false => EXIT_USAGE,
+    }))
 }
 
 /// Paths in the file and the commands are relative to it.

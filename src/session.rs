@@ -90,7 +90,10 @@ pub fn open<'a>(
     style: Style,
 ) -> Result<(Sender<Message>, Session<'a>), Box<dyn Error>> {
     let (inbox, messages) = mpsc::channel();
-    let selection = Selection::new(rule)?;
+    let mut selection = Selection::new(rule)?;
+    if let Some(log) = &member.shared.log.path {
+        selection.exclude(log.clone());
+    }
     let sender = inbox.clone();
     let is_polled = rule.poll.is_some();
     let new_backend = move || {
@@ -529,7 +532,7 @@ impl<'a> Session<'a> {
         self.judge_changes();
         let changed = std::mem::take(&mut self.changed);
         match reload_signal {
-            Some(signal) => self.runner.reload(signal),
+            Some(signal) => self.runner.reload(signal, &changed),
             None => self.runner.start(changed),
         }
         Ok(Flow::Continue)

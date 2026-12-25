@@ -1,9 +1,10 @@
 //! Answers questions about the rules without running anything.
 
 use std::error::Error;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::ignore_rules::{DEFAULT_PATTERNS, Reason};
@@ -44,6 +45,37 @@ pub fn explain(plan: &Plan, path: &Path) -> Result<u8, Box<dyn Error>> {
     }
     print(output.as_bytes());
     Ok(exit_code)
+}
+
+/// Prints one line per rule and returns whether all of them could run.
+pub fn check(plan: &Plan) -> bool {
+    let mut is_fine = true;
+    for rule in &plan.rules {
+        let problem = open(rule).err().map(|error| error.to_string()).or_else(|| missing_program(rule));
+        is_fine &= problem.is_none();
+        let name = rule.name.as_deref().unwrap_or_default();
+        print(format!("{name}: {}\n", problem.as_deref().unwrap_or("ok")).as_bytes());
+    }
+    is_fine
+}
+
+fn missing_program(rule: &Rule) -> Option<String> {
+    let commands = [Some(&rule.command), rule.on_success.as_ref(), rule.on_failure.as_ref()];
+    let mut programs = commands.into_iter().flatten().map(|command| &command.program);
+    programs.find(|program| !exists(program)).map(|program| format!("cannot find the program {program:?}"))
+}
+
+/// Looks where starting the program would look.
+fn exists(program: &OsStr) -> bool {
+    if program.as_bytes().contains(&b'/') {
+        return is_executable(Path::new(program));
+    }
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&search_path).any(|directory| is_executable(&directory.join(program)))
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 fn open(rule: &Rule) -> Result<(Selection, FileWatcher), Box<dyn Error>> {

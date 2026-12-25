@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::changed_paths::{ChangedPaths, Variable};
+use crate::event_log::Event;
 use crate::history::History;
 use crate::notification;
 use crate::outcome::{self, Outcome};
@@ -102,7 +103,9 @@ impl<'a> Runner<'a> {
             terminal::clear();
         }
         let program = &self.rule.command.program;
-        report::info(&format!("running {}", describe_program(program)));
+        let description = describe_program(program);
+        report::info(&format!("running {description}"));
+        self.log(&Event::Started { program: &description, changed: &changed });
         self.latest = changed.clone();
         match self.start_command(&changed) {
             Ok(command) => {
@@ -116,6 +119,10 @@ impl<'a> Runner<'a> {
                 self.finish(Outcome::NotStarted, Duration::ZERO);
             }
         }
+    }
+
+    fn log(&self, event: &Event) {
+        self.member.shared.log.write(self.rule, event);
     }
 
     fn start_command(&self, changed: &ChangedPaths) -> io::Result<Job> {
@@ -145,6 +152,7 @@ impl<'a> Runner<'a> {
             && let Some(outcome) = hook.take_outcome()
         {
             report_hook(outcome);
+            self.log(&Event::HookEnded { outcome });
             self.busy_until = Some(SystemTime::now());
         }
         self.forget_ended_jobs();
@@ -155,6 +163,7 @@ impl<'a> Runner<'a> {
     fn finish(&mut self, outcome: Outcome, duration: Duration) {
         self.unprocessed = ChangedPaths::default();
         self.busy_until = Some(SystemTime::now());
+        self.log(&Event::Ended { outcome, duration });
         if self.rule.notify {
             self.notify(outcome);
         }
@@ -224,6 +233,7 @@ impl<'a> Runner<'a> {
         if let Some(hook) = self.hook.take_if(|hook| hook.is_overdue(timeout)) {
             self.stop_job(hook);
             report_hook(Outcome::TimedOut);
+            self.log(&Event::HookEnded { outcome: Outcome::TimedOut });
         }
         if !self.is_active() {
             self.member.set_inactive();
@@ -231,10 +241,13 @@ impl<'a> Runner<'a> {
     }
 
     /// Tells the running command to take the changes in by itself.
-    pub fn reload(&mut self, signal: Signal) {
+    pub fn reload(&mut self, signal: Signal, changed: &ChangedPaths) {
         if let Some(command) = &mut self.command {
             match command.run.signal_leader(signal) {
-                Ok(()) => report::info(&format!("sent {signal} to the command")),
+                Ok(()) => {
+                    report::info(&format!("sent {signal} to the command"));
+                    self.log(&Event::Reloaded { signal, changed });
+                }
                 Err(error) => report::warning(&format!("cannot send {signal}: {error}")),
             }
             self.member.set_active();
@@ -245,6 +258,10 @@ impl<'a> Runner<'a> {
     pub fn stop(&mut self) -> ChangedPaths {
         // Reports the status of a command that has just ended on its own.
         self.check();
+        if let Some(command) = self.command.as_ref().filter(|command| command.is_at_work) {
+            let duration = command.started.elapsed();
+            self.log(&Event::Stopped { duration });
+        }
         if self.is_active() {
             for job in [self.command.take(), self.hook.take()].into_iter().flatten() {
                 self.stop_job(job);

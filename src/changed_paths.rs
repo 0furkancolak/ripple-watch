@@ -55,6 +55,14 @@ impl ChangedPaths {
         other.paths.into_iter().for_each(|path| self.add(path));
     }
 
+    pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.paths.iter()
+    }
+
+    pub fn is_truncated(&self) -> bool {
+        self.is_truncated
+    }
+
     /// Deleted files are of no use to a command that is given files.
     pub fn existing_files(&self) -> Vec<PathBuf> {
         self.paths.iter().filter(|path| path.is_file()).cloned().collect()

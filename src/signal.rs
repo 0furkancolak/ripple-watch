@@ -19,6 +19,16 @@ const SIGNALS: [Signal; 8] = [
     Signal { name: "WINCH", number: libc::SIGWINCH },
 ];
 
+pub const NAMES: [&str; SIGNALS.len()] = {
+    let mut names = [""; SIGNALS.len()];
+    let mut index = 0;
+    while index < names.len() {
+        names[index] = SIGNALS[index].name;
+        index += 1;
+    }
+    names
+};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Signal {
     name: &'static str,
@@ -32,10 +42,10 @@ impl Signal {
     pub fn parse(text: &str) -> Result<Self, String> {
         let upper = text.to_ascii_uppercase();
         let name = upper.strip_prefix("SIG").unwrap_or(&upper);
-        SIGNALS.into_iter().find(|signal| signal.name == name).ok_or_else(|| {
-            let names: Vec<&str> = SIGNALS.iter().map(|signal| signal.name).collect();
-            format!("{text:?} is not one of {}", names.join(", "))
-        })
+        SIGNALS
+            .into_iter()
+            .find(|signal| signal.name == name)
+            .ok_or_else(|| format!("{text:?} is not one of {}", NAMES.join(", ")))
     }
 }
 

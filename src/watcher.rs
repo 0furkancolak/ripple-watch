@@ -105,6 +105,11 @@ impl Selection {
         Ok(Self { base, paths, ignored, extensions: Extensions::new(&rule.extensions), poll: rule.poll })
     }
 
+    /// For a file that this program writes itself.
+    pub fn exclude(&mut self, path: PathBuf) {
+        self.extensions.exclude(path);
+    }
+
     pub fn base(&self) -> &Path {
         &self.base
     }

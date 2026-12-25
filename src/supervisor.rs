@@ -43,7 +43,7 @@ impl Drop for EndNotice {
 pub fn run(plan: &Plan) -> Result<u8, Box<dyn Error>> {
     let (sender, notices) = mpsc::channel();
     forward_signals(sender.clone())?;
-    let shared = Shared::new(plan);
+    let shared = Shared::new(plan)?;
     let mut inboxes = Vec::new();
     let mut sessions = Vec::new();
     for (index, rule) in plan.rules.iter().enumerate() {

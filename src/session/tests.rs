@@ -39,7 +39,7 @@ impl LateReports {
         let script = script.replace("$LOG", self.log().to_str().unwrap());
         let plan = self.plan(&script);
         let rule = &plan.rules[0];
-        let shared = Shared::new(&plan);
+        let shared = Shared::new(&plan).unwrap();
         let member = Member { index: 0, shared: &shared };
         let (sender, messages) = mpsc::channel();
         let selection = Selection::new(rule).unwrap();

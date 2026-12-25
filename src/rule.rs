@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::ignore_rules::DEFAULT_PATTERNS;
@@ -34,6 +34,13 @@ pub enum Purpose {
     Explain(PathBuf),
 }
 
+/// Where events are written as JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LogTarget {
+    Stdout,
+    File(PathBuf),
+}
+
 /// What happened to a file between two runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChangeKind {
@@ -46,6 +53,7 @@ pub enum ChangeKind {
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
     pub purpose: Purpose,
+    pub json: Option<LogTarget>,
     pub summary: bool,
 }
 
@@ -191,11 +199,26 @@ impl Rule {
     }
 }
 
+impl Options {
+    /// For leaving the directory that the paths are relative to.
+    pub fn resolve_paths(&mut self, directory: &Path) {
+        if let Purpose::Explain(path) = &mut self.purpose {
+            *path = directory.join(&path);
+        }
+        if let Some(LogTarget::File(path)) = &mut self.json {
+            *path = directory.join(&path);
+        }
+    }
+}
+
 impl CommandLine {
     pub fn shell(script: &str) -> Self {
         Self { program: "sh".into(), arguments: vec!["-c".into(), script.into()] }
     }
 }
+
+pub const ON_BUSY_NAMES: [&str; 3] = ["restart", "queue", "ignore"];
+pub const CHANGE_KIND_NAMES: [&str; 3] = ["create", "remove", "change"];
 
 pub fn parse_order(text: &str) -> Result<Order, String> {
     match text {
@@ -210,7 +233,7 @@ pub fn parse_on_busy(text: &str) -> Result<OnBusy, String> {
         "restart" => Ok(OnBusy::Restart),
         "queue" => Ok(OnBusy::Queue),
         "ignore" => Ok(OnBusy::Ignore),
-        other => Err(format!("{other:?} is not one of restart, queue, ignore")),
+        other => Err(format!("{other:?} is not one of {}", ON_BUSY_NAMES.join(", "))),
     }
 }
 
@@ -219,7 +242,7 @@ pub fn parse_change_kind(text: &str) -> Result<ChangeKind, String> {
         "create" => Ok(ChangeKind::Create),
         "remove" => Ok(ChangeKind::Remove),
         "change" => Ok(ChangeKind::Change),
-        other => Err(format!("{other:?} is not one of create, remove, change")),
+        other => Err(format!("{other:?} is not one of {}", CHANGE_KIND_NAMES.join(", "))),
     }
 }
 

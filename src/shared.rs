@@ -6,9 +6,11 @@ mod turns;
 pub use activity::Activity;
 pub use turns::{TurnState, Turns};
 
+use crate::event_log::EventLog;
 use crate::rule::{Order, Plan};
 
 pub struct Shared {
+    pub log: EventLog,
     pub activity: Activity,
     pub turns: Turns,
     pub shows_summary: bool,
@@ -22,7 +24,9 @@ pub struct Member<'a> {
 }
 
 impl Shared {
-    pub fn new(plan: &Plan) -> Self {
+    pub fn new(plan: &Plan) -> Result<Self, String> {
+        let log = EventLog::open(plan.options.json.as_ref())
+            .map_err(|error| format!("cannot open the event log: {error}"))?;
         let first_states = plan.rules.iter().map(|rule| match rule.waits_for_first_change() {
             true => TurnState::Idle,
             false => TurnState::Waiting,
@@ -31,7 +35,12 @@ impl Shared {
             Order::Parallel => Turns::unlimited(),
             Order::Sequential => Turns::one_at_a_time(first_states.collect()),
         };
-        Self { activity: Activity::new(plan.rules.len()), turns, shows_summary: plan.options.summary }
+        Ok(Self {
+            log,
+            activity: Activity::new(plan.rules.len()),
+            turns,
+            shows_summary: plan.options.summary,
+        })
     }
 }
 
