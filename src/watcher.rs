@@ -271,7 +271,7 @@ impl Root {
     /// The path itself if it matters, and the files that came with it if it is a new directory.
     fn files_affected_by(&mut self, path: &Path, kind: EventKind, extensions: &Extensions) -> Vec<PathBuf> {
         let rules = match &mut self.target {
-            Target::File(file) if path == file => return vec![path.to_path_buf()],
+            Target::File(file) if path == file || is_same_file(path, file) => return vec![file.clone()],
             Target::File(_) => return Vec::new(),
             Target::Tree(rules) => rules,
         };
@@ -321,6 +321,13 @@ impl Root {
     fn is_in_place(&self) -> bool {
         Identity::of(&self.directory).is_ok_and(|identity| identity == self.identity)
     }
+}
+
+/// A file has a second name if only the case differs on a file system that ignores it.
+fn is_same_file(path: &Path, other: &Path) -> bool {
+    let inode_of =
+        |path: &Path| path.symlink_metadata().ok().map(|metadata| (metadata.dev(), metadata.ino()));
+    inode_of(path).is_some_and(|inode| Some(inode) == inode_of(other))
 }
 
 impl Identity {

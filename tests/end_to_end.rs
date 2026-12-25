@@ -273,6 +273,22 @@ fn changes_in_an_unreadable_directory_are_noticed() {
     fixture.set_mode("private", 0o755);
 }
 
+/// The name of the watched file still leads to it, because the file system ignores the case.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_watched_file_stays_watched_when_only_the_case_of_its_name_changes() {
+    let fixture = Fixture::new();
+    fixture.write("notes.txt", "");
+    let _watch = fixture.watch_and_log_runs(&["-w", "notes.txt"]);
+    fixture.wait_for_runs(1);
+
+    fs::rename(fixture.path("notes.txt"), fixture.path("Notes.txt")).unwrap();
+    fixture.wait_for_runs(2);
+    fixture.assert_no_more_runs(2);
+    fixture.write("Notes.txt", "new");
+    fixture.wait_for_runs(3);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn ignored_directories_are_not_registered_until_the_rules_change() {
