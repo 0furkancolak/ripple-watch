@@ -34,6 +34,9 @@ pub const DEFAULT_PATTERNS: [&str; 9] = [
 const GIT_DIRECTORY: &str = ".git";
 pub const IGNORE_FILE: &str = ".gitignore";
 const EXCLUDE_FILE: &str = ".git/info/exclude";
+const CONFIG_FILE: &str = ".git/config";
+/// Git sets it in new repositories on file systems that ignore the case, the usual kind on macOS.
+const IGNORE_CASE_KEY: &str = "ignorecase";
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 pub struct IgnoreRules {
@@ -41,6 +44,7 @@ pub struct IgnoreRules {
     watched: PathBuf,
     /// Repository root, or the watched directory outside a repository.
     top: PathBuf,
+    case: Case,
     extra: Gitignore,
     /// The user's `core.excludesFile`.
     global_file: Option<PathBuf>,
@@ -74,6 +78,13 @@ struct FileVersion {
     length: u64,
 }
 
+/// Whether git tells `Build` from `build` in this repository.
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Respected,
+    Ignored,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PathKind {
     Directory,
@@ -87,7 +98,14 @@ impl IgnoreRules {
             .find(|directory| directory.join(GIT_DIRECTORY).exists())
             .unwrap_or(&watched)
             .to_path_buf();
-        Self { watched, top, extra, global_file: gitignore::gitconfig_excludes_path(), files: HashMap::new() }
+        Self {
+            watched,
+            case: Case::in_repository(&top),
+            top,
+            extra,
+            global_file: gitignore::gitconfig_excludes_path(),
+            files: HashMap::new(),
+        }
     }
 
     pub fn is_ignored(&mut self, path: &Path) -> bool {
@@ -163,13 +181,26 @@ impl IgnoreRules {
         let is_current = self.files.get(rule_file).is_some_and(|loaded| loaded.version == version);
         if !is_current {
             let rules = match version {
-                Some(_) => read_rules(rule_file, base),
+                Some(_) => read_rules(rule_file, base, self.case),
                 None => Gitignore::empty(),
             };
             self.files.insert(rule_file.to_path_buf(), LoadedFile { version, rules });
         }
         &self.files[rule_file].rules
     }
+}
+
+impl Case {
+    fn in_repository(top: &Path) -> Self {
+        let config = fs::read_to_string(top.join(CONFIG_FILE)).unwrap_or_default();
+        if config.lines().any(ignores_case) { Self::Ignored } else { Self::Respected }
+    }
+}
+
+fn ignores_case(config_line: &str) -> bool {
+    config_line.split_once('=').is_some_and(|(key, value)| {
+        key.trim().eq_ignore_ascii_case(IGNORE_CASE_KEY) && value.trim().eq_ignore_ascii_case("true")
+    })
 }
 
 /// Compiles the patterns given on the command line, relative to `base`.
@@ -187,8 +218,11 @@ fn file_version(path: &Path) -> Option<FileVersion> {
 }
 
 /// Broken lines are reported and skipped, the remaining rules still apply.
-fn read_rules(rule_file: &Path, base: &Path) -> Gitignore {
+fn read_rules(rule_file: &Path, base: &Path, case: Case) -> Gitignore {
     let mut builder = GitignoreBuilder::new(base);
+    if let Err(problem) = builder.case_insensitive(case == Case::Ignored) {
+        warn_about(rule_file, &problem);
+    }
     let content = fs::read(rule_file).unwrap_or_else(|problem| {
         warn_about(rule_file, &problem);
         Vec::new()

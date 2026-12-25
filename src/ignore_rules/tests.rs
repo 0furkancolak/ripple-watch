@@ -153,3 +153,13 @@ fn default_patterns_leave_ordinary_files_alone() {
         assert!(!rules.is_ignored(&tree.path(name)), "{name}");
     }
 }
+
+#[test]
+fn the_case_of_names_counts_as_much_as_it_does_for_git() {
+    let files = [(".gitignore", "Build/\n"), ("build/app", "")];
+    let case_ignored = Tree::new(&[files[0], files[1], (".git/config", "[core]\n\tignorecase = true\n")]);
+    assert!(case_ignored.rules("", &[]).is_ignored(&case_ignored.path("build/app")));
+
+    let case_respected = Tree::new(&[files[0], files[1], (".git/config", "[core]\n\tbare = false\n")]);
+    assert!(!case_respected.rules("", &[]).is_ignored(&case_respected.path("build/app")));
+}
