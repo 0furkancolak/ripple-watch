@@ -205,6 +205,7 @@ fn rules_that_trigger_each_other_are_slowed_down() {
     );
     let watch = fixture.watch(&["run"], &[]);
     watch.wait_for_output("on every run");
+    assert!(watch.output().contains("ignore = ['/"), "{}", watch.output());
     let runs = fixture.runs().len();
     std::thread::sleep(Duration::from_secs(2));
     assert!(fixture.runs().len() - runs <= 4, "{} runs", fixture.runs().len());

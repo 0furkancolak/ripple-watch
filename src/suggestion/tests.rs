@@ -4,7 +4,7 @@ use crate::ignore_rules::compile_patterns;
 const BASE: &str = "/project";
 
 fn suggest(name: &str) -> Option<String> {
-    ignore_argument_for(&Path::new(BASE).join(name), Path::new(BASE))
+    ignore_setting_for(&Path::new(BASE).join(name), Path::new(BASE), Destination::CommandLine)
 }
 
 #[test]
@@ -29,5 +29,15 @@ fn unsuitable_paths_get_no_suggestion() {
     assert_eq!(suggest("line\nbreak"), None);
     assert_eq!(suggest("space "), None);
     assert_eq!(suggest(""), None);
-    assert_eq!(ignore_argument_for(Path::new("/elsewhere/a"), Path::new(BASE)), None);
+    assert_eq!(
+        ignore_setting_for(Path::new("/elsewhere/a"), Path::new(BASE), Destination::CommandLine),
+        None
+    );
+}
+
+#[test]
+fn a_rule_in_a_file_gets_a_toml_setting() {
+    let suggest = |path: &str| ignore_setting_for(Path::new(path), Path::new("/base"), Destination::File);
+    assert_eq!(suggest("/base/a b[1]"), Some(r"ignore = ['/a b\[1\]']".into()));
+    assert_eq!(suggest("/base/it's"), None);
 }

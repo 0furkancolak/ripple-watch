@@ -10,7 +10,7 @@ use notify::Event;
 use crate::change_kinds::{Judged, KindFilter};
 use crate::changed_paths::ChangedPaths;
 use crate::debounce::Debounce;
-use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
+use crate::loop_guard::{Certainty, LoopGuard, Slowdown};
 use crate::output::Style;
 use crate::report;
 use crate::rule::{OnBusy, Rule};
@@ -18,9 +18,9 @@ use crate::runner::Runner;
 use crate::shared::{Member, TurnState};
 use crate::signal::Signal;
 use crate::start_mark::Evidence;
-use crate::suggestion;
 use crate::watcher::{self, Backend, Change, FileWatcher, Selection};
 
+mod messages;
 #[cfg(test)]
 mod tests;
 
@@ -362,26 +362,10 @@ impl<'a> Session<'a> {
     fn pause(&mut self, slowdown: &Slowdown) {
         // A mere suspicion is not worth alarming a user who may just be saving often.
         if slowdown.certainty == Certainty::Confirmed {
-            report::warning(&self.describe_loop(slowdown));
+            report::warning(&messages::describe_loop(slowdown, self.rule, self.selection.base()));
         }
         self.debounce.clear();
         self.paused_until = Some(Instant::now() + slowdown.pause);
-    }
-
-    fn describe_loop(&self, slowdown: &Slowdown) -> String {
-        let (problem, advice) = match &slowdown.cause {
-            Cause::SamePath(path) => {
-                let pattern = suggestion::ignore_argument_for(path, self.selection.base())
-                    .unwrap_or_else(|| "-i PATTERN".into());
-                (format!("changes {path:?}"), pattern)
-            }
-            Cause::ChangingPaths(path) => (format!("changes files such as {path:?}"), "-i PATTERN".into()),
-        };
-        let seconds = slowdown.pause.as_secs();
-        format!(
-            "the command {problem} on every run, which starts it again. \
-             You can ignore this with {advice}; next run in {seconds}s"
-        )
     }
 
     fn check_directories(&mut self) -> Result<(), Box<dyn Error>> {
@@ -448,7 +432,7 @@ impl<'a> Session<'a> {
             }
         }
         if !self.debounce.is_pending() && self.kind_filter.is_none() {
-            report_change(&change);
+            messages::report_change(&change);
         }
         self.debounce.record(Instant::now());
         self.collect(change);
@@ -579,16 +563,4 @@ impl<'a> Session<'a> {
 
 fn new_kind_filter(rule: &Rule, watcher: &mut FileWatcher) -> Option<KindFilter> {
     (!rule.change_kinds.is_empty()).then(|| KindFilter::new(&rule.change_kinds, watcher.files()))
-}
-
-fn report_change(change: &Change) {
-    match change {
-        Change::Paths { reported, .. } => {
-            // One is enough to explain the run, the command gets the whole list.
-            if let Some(path) = reported.first() {
-                report::info(&format!("changed {path:?}"));
-            }
-        }
-        Change::Unknown => report::info("too many changes at once, assuming a change"),
-    }
 }
