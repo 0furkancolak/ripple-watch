@@ -37,7 +37,16 @@ pub enum Message {
     ChildEnded,
     /// The user asked for a run.
     RunNow,
+    SetMode(Mode),
+    ShowSummary,
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Watching,
+    /// Changes are collected, but only the user starts a run.
+    Paused,
 }
 
 enum Flow {
@@ -61,6 +70,7 @@ pub struct Session<'a> {
     loop_guard: LoopGuard,
     /// Set while the next run is held back because of a suspected loop.
     paused_until: Option<Instant>,
+    mode: Mode,
     run_now: bool,
     /// Set while the next run waits for the commands of other rules.
     waits_for_turn: bool,
@@ -111,6 +121,7 @@ impl<'a> Session<'a> {
             debounce: Debounce::new(rule.debounce),
             loop_guard: LoopGuard::default(),
             paused_until: None,
+            mode: Mode::Watching,
             run_now: false,
             waits_for_turn: false,
             changed: ChangedPaths::default(),
@@ -121,6 +132,9 @@ impl<'a> Session<'a> {
     pub fn run(mut self) -> Result<(), Box<dyn Error>> {
         let result = self.watch();
         self.runner.stop();
+        if self.member.shared.shows_summary {
+            self.show_summary();
+        }
         result
     }
 
@@ -139,10 +153,23 @@ impl<'a> Session<'a> {
                 Some(Message::File(event)) => self.handle_event(event)?,
                 Some(Message::ChildEnded) => {}
                 Some(Message::RunNow) => self.run_now = true,
+                Some(Message::SetMode(mode)) => self.set_mode(mode),
+                Some(Message::ShowSummary) => self.show_summary(),
                 None => self.check_directories()?,
             }
             self.runner.check();
         }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.waits_for_turn = false;
+        // A pause breaks the rhythm, so earlier runs prove nothing any more.
+        self.loop_guard.reset();
+    }
+
+    fn show_summary(&self) {
+        report::info(&self.runner.history().describe());
     }
 
     /// Waits for a message until there is something else to do.
@@ -165,7 +192,7 @@ impl<'a> Session<'a> {
         if self.run_now {
             return Some(Duration::ZERO);
         }
-        if self.missing_directory.is_some() {
+        if self.missing_directory.is_some() || self.mode == Mode::Paused {
             return None;
         }
         let now = Instant::now();
@@ -188,7 +215,8 @@ impl<'a> Session<'a> {
     }
 
     fn turn_state(&self) -> TurnState {
-        let is_held_back = self.missing_directory.is_some() || self.paused_until.is_some();
+        let is_held_back =
+            self.missing_directory.is_some() || self.paused_until.is_some() || self.mode == Mode::Paused;
         if self.runner.is_busy() {
             TurnState::Running
         } else if self.waits_for_turn || self.run_now || (self.debounce.is_pending() && !is_held_back) {
@@ -432,6 +460,8 @@ impl<'a> Session<'a> {
             match message {
                 Message::Quit => return Ok(Flow::Quit),
                 Message::ChildEnded | Message::RunNow => {}
+                Message::SetMode(mode) => self.set_mode(mode),
+                Message::ShowSummary => self.show_summary(),
                 Message::File(event) => {
                     if let Some(change) = self.read_event(event)? {
                         self.collect(change);

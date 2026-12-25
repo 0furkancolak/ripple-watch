@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::rule::{self, CommandLine, DefaultIgnores, Order, Placeholders, Plan, Rule};
+use crate::rule::{self, CommandLine, DefaultIgnores, Options, Order, Placeholders, Plan, Rule};
 use crate::signal::Signal;
 
 #[cfg(test)]
@@ -111,7 +111,7 @@ fn parse(text: &str) -> Result<Plan, String> {
     }
     let rules = content.rule.into_iter().map(RuleContent::into_rule).collect::<Result<Vec<_>, _>>()?;
     check_for_duplicates(&rules)?;
-    Ok(Plan { rules, order })
+    Ok(Plan { rules, order, options: Options::default() })
 }
 
 /// The error's own text would quote the line, and messages about a wrong type quote the value.

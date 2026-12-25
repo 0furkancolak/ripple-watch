@@ -7,21 +7,23 @@ use std::thread;
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 
-use crate::keyboard;
+use crate::keyboard::{self, Key};
 use crate::label::Label;
 use crate::output::Style;
 use crate::report;
 use crate::rule::{Order, Plan, Rule};
-use crate::session::{self, Message, Session};
+use crate::session::{self, Message, Mode, Session};
 use crate::shared::{Member, Shared};
+use crate::terminal;
 
 /// Shells report a process ended by signal N as 128 + N.
 const SIGNAL_EXIT_BASE: u8 = 128;
+const EXIT_SUCCESS: u8 = 0;
 const EXIT_FAILURE: u8 = 1;
 
 enum Notice {
     ChildEnded,
-    RunNow,
+    Key(Key),
     Quit(u8),
     /// One of the rules cannot go on.
     SessionEnded,
@@ -54,10 +56,11 @@ pub fn run(plan: &Plan) -> Result<u8, Box<dyn Error>> {
         sessions.push((label, session));
     }
     report::set_label(None);
-    if keyboard::is_available() {
-        let sender = sender.clone();
-        keyboard::listen(move || sender.send(Notice::RunNow).is_ok());
-        report::info("press Enter to run again");
+    let key_sender = sender.clone();
+    // Gives the terminal back at the end of this function.
+    let keyboard = keyboard::listen(move |key| key_sender.send(Notice::Key(key)).is_ok())?;
+    if keyboard.is_some() {
+        report::info("press Enter to run again, h for help");
     }
     Ok(run_sessions(sessions, &inboxes, &sender, &notices))
 }
@@ -104,15 +107,37 @@ fn run_sessions(
 }
 
 fn supervise(inboxes: &[Sender<Message>], notices: &Receiver<Notice>) -> u8 {
+    let mut mode = Mode::Watching;
     for notice in notices {
         match notice {
             Notice::ChildEnded => broadcast(inboxes, || Message::ChildEnded),
-            Notice::RunNow => broadcast(inboxes, || Message::RunNow),
+            Notice::Key(Key::RunNow) => broadcast(inboxes, || Message::RunNow),
+            Notice::Key(Key::TogglePause) => {
+                mode = toggle(mode);
+                broadcast(inboxes, || Message::SetMode(mode));
+            }
+            Notice::Key(Key::ShowSummary) => broadcast(inboxes, || Message::ShowSummary),
+            Notice::Key(Key::Clear) => terminal::clear(),
+            Notice::Key(Key::ShowHelp) => report::info(keyboard::HELP),
+            Notice::Key(Key::Quit) => return EXIT_SUCCESS,
             Notice::Quit(exit_code) => return exit_code,
             Notice::SessionEnded => return EXIT_FAILURE,
         }
     }
     EXIT_FAILURE
+}
+
+fn toggle(mode: Mode) -> Mode {
+    match mode {
+        Mode::Watching => {
+            report::info("paused, changes wait until you press p again");
+            Mode::Paused
+        }
+        Mode::Paused => {
+            report::info("watching again");
+            Mode::Watching
+        }
+    }
 }
 
 fn broadcast(inboxes: &[Sender<Message>], message: impl Fn() -> Message) {

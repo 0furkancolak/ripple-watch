@@ -1,11 +1,12 @@
 //! Starts and stops the command, reports on it and remembers when it was active.
 
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Write};
+use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::changed_paths::{ChangedPaths, Variable};
+use crate::history::History;
 use crate::notification;
 use crate::outcome::{self, Outcome};
 use crate::output::{Capture, Style};
@@ -16,9 +17,7 @@ use crate::rule::{CommandLine, Rule};
 use crate::shared::Member;
 use crate::signal::Signal;
 use crate::start_mark::{self, StartMark};
-
-/// Clears the screen and the scrollback and moves to the top left corner.
-const CLEAR_TERMINAL: &str = "\x1b[2J\x1b[3J\x1b[H";
+use crate::terminal;
 
 pub struct Runner<'a> {
     rule: &'a Rule,
@@ -35,8 +34,7 @@ pub struct Runner<'a> {
     unprocessed: ChangedPaths,
     /// Changes given to the latest run.
     latest: ChangedPaths,
-    /// The end of the latest run that was not cut short.
-    previous_outcome: Option<Outcome>,
+    history: History,
 }
 
 struct Job {
@@ -60,7 +58,7 @@ impl<'a> Runner<'a> {
             busy_until: None,
             unprocessed: ChangedPaths::default(),
             latest: ChangedPaths::default(),
-            previous_outcome: None,
+            history: History::default(),
         }
     }
 
@@ -89,6 +87,10 @@ impl<'a> Runner<'a> {
         &self.latest
     }
 
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
     /// Everything that changed before this call counts as seen by the next run.
     pub fn prepare_start(&mut self) {
         self.start_mark = StartMark::place(self.late_event_window);
@@ -96,7 +98,7 @@ impl<'a> Runner<'a> {
 
     pub fn start(&mut self, changed: ChangedPaths) {
         if self.rule.clear {
-            clear_terminal();
+            terminal::clear();
         }
         let program = &self.rule.command.program;
         report::info(&format!("running {}", describe_program(program)));
@@ -155,7 +157,7 @@ impl<'a> Runner<'a> {
         if self.rule.notify {
             self.notify(outcome);
         }
-        self.previous_outcome = Some(outcome);
+        self.history.add(outcome, duration);
         self.start_hook(outcome, duration);
     }
 
@@ -178,7 +180,7 @@ impl<'a> Runner<'a> {
     /// Announces every failure, but a success only if it is news.
     fn notify(&self, outcome: Outcome) {
         let program = describe_program(&self.rule.command.program);
-        let has_failed_before = self.previous_outcome.is_some_and(|previous| !previous.is_success());
+        let has_failed_before = self.history.latest_outcome().is_some_and(|previous| !previous.is_success());
         let text = match outcome.is_success() {
             true if !has_failed_before => return,
             true => format!("{program} works again"),
@@ -304,14 +306,6 @@ fn report_hook(outcome: Outcome) {
 
 fn changed_before(path: &Path, end: Option<SystemTime>) -> bool {
     end.is_some_and(|end| start_mark::change_time(path).is_some_and(|change_time| change_time <= end))
-}
-
-fn clear_terminal() {
-    let mut stdout = io::stdout();
-    if stdout.is_terminal() {
-        // Not worth stopping for, the run itself matters more.
-        let _ = stdout.write_all(CLEAR_TERMINAL.as_bytes()).and_then(|()| stdout.flush());
-    }
 }
 
 /// Quotes only what would be ambiguous or unsafe to print as it is. Meant for the program name:

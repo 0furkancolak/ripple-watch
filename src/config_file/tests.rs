@@ -53,7 +53,7 @@ fn every_key_reaches_the_rule() {
         on_failure: Some(CommandLine { program: "echo".into(), arguments: vec!["failed".into()] }),
         command: CommandLine { program: "cargo".into(), arguments: vec!["build".into()] },
     };
-    assert_eq!(plan, Plan { rules: vec![expected], order: Order::Sequential });
+    assert_eq!(plan, Plan { rules: vec![expected], order: Order::Sequential, options: Options::default() });
 }
 
 #[test]

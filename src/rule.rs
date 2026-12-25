@@ -19,6 +19,13 @@ const MAX_TIMEOUT_MILLISECONDS: u64 = 24 * 60 * 60 * 1000;
 pub struct Plan {
     pub rules: Vec<Rule>,
     pub order: Order,
+    pub options: Options,
+}
+
+/// Applies to all rules and is always given on the command line.
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    pub summary: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

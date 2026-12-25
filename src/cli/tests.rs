@@ -144,7 +144,7 @@ fn invalid_behaviour_options_are_rejected() {
 fn run_takes_names_and_a_file() {
     let selected = |config: &str, names: &[&str]| {
         let names = names.iter().map(|name| name.to_string()).collect();
-        Ok(Request::Run(Selected { config: config.into(), names }))
+        Ok(Request::Run(Selected { config: config.into(), names, options: Options::default() }))
     };
     assert_eq!(parse_words(&["run"]), selected("ripple-watch.toml", &[]));
     assert_eq!(parse_words(&["run", "a", "--config=x.toml", "b"]), selected("x.toml", &["a", "b"]));

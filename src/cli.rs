@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config_file;
-use crate::rule::{self, CommandLine, DefaultIgnores, Order, Placeholders, Plan, Rule};
+use crate::rule::{self, CommandLine, DefaultIgnores, Options, Order, Placeholders, Plan, Rule};
 use crate::signal::Signal;
 
 #[cfg(test)]
@@ -16,7 +16,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_V
 
 pub const USAGE: &str = "\
 Usage: ripple-watch [OPTIONS] [--] COMMAND [ARGS...]
-       ripple-watch run [--config PATH] [NAME...]
+       ripple-watch run [--config PATH] [--summary] [NAME...]
 
 Reruns COMMAND when a watched file changes. `run` takes the rules called NAME, or
 all of them, from ripple-watch.toml or the file given with --config.
@@ -55,6 +55,7 @@ After a run:
 
 Other:
       --clear           Clear the terminal before every run
+      --summary         Sum the latest runs up before leaving
       --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
   -h, --help            Show this help
   -V, --version         Show the version
@@ -63,7 +64,7 @@ Other:
 COMMAND finds the changed paths in RIPPLE_WATCH_CHANGED_PATHS, one per line.
 RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete. SCRIPT gets the same,
 and the result in RIPPLE_WATCH_EXIT_CODE and RIPPLE_WATCH_DURATION_MS.
-In a terminal, press Enter to run COMMAND again.";
+In a terminal, press Enter to run COMMAND again or h for the other keys.";
 
 /// Long options whose value may also be attached with `=`.
 const VALUE_OPTIONS: [&str; 12] = [
@@ -96,6 +97,7 @@ pub struct Selected {
     pub config: PathBuf,
     /// Empty means all rules.
     pub names: Vec<String>,
+    pub options: Options,
 }
 
 pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Request, String> {
@@ -107,13 +109,15 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Request, S
 }
 
 fn parse_run(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
-    let mut selected = Selected { config: config_file::DEFAULT_NAME.into(), names: Vec::new() };
+    let mut selected =
+        Selected { config: config_file::DEFAULT_NAME.into(), names: Vec::new(), options: Options::default() };
     while let Some(argument) = arguments.next() {
         let (argument, attached_value) = split_attached_value(argument);
         let mut values = attached_value.into_iter().chain(arguments.by_ref());
         match argument.to_str() {
             Some("-h" | "--help") => return Ok(Request::Help),
             Some("--config") => selected.config = value_of("--config", &mut values)?.into(),
+            Some(option) if apply_shared_option(&mut selected.options, option) => {}
             Some(option) if option.starts_with('-') => {
                 return Err(format!(
                     "{} does not work with run, rules take their options from the file",
@@ -129,6 +133,7 @@ fn parse_run(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, S
 
 fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, String> {
     let mut rule = Rule::default();
+    let mut options = Options::default();
     rule.command.program = loop {
         let argument = arguments.next().ok_or("no command given")?;
         let (argument, attached_value) = split_attached_value(argument);
@@ -137,12 +142,22 @@ fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request,
             Some("-h" | "--help") => return Ok(Request::Help),
             Some("-V" | "--version") => return Ok(Request::Version),
             Some("--") => break values.next().ok_or("no command given")?,
+            Some(option) if apply_shared_option(&mut options, option) => {}
             Some(option) if option.starts_with('-') => apply_option(&mut rule, option, &mut values)?,
             _ => break argument,
         }
     };
     rule.command.arguments = arguments.collect();
-    Ok(Request::Watch(Plan { rules: vec![rule.finish()?], order: Order::default() }))
+    Ok(Request::Watch(Plan { rules: vec![rule.finish()?], order: Order::default(), options }))
+}
+
+/// Returns false if the option belongs to a rule or does not exist.
+fn apply_shared_option(options: &mut Options, option: &str) -> bool {
+    match option {
+        "--summary" => options.summary = true,
+        _ => return false,
+    }
+    true
 }
 
 /// Reads one option, taking its value from `values` if it has one.

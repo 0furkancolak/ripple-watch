@@ -2,6 +2,7 @@ mod changed_paths;
 mod cli;
 mod config_file;
 mod debounce;
+mod history;
 mod ignore_rules;
 mod keyboard;
 mod label;
@@ -20,6 +21,7 @@ mod signal;
 mod start_mark;
 mod suggestion;
 mod supervisor;
+mod terminal;
 mod watcher;
 
 use std::error::Error;
@@ -28,6 +30,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use cli::{Request, Selected};
+use rule::Plan;
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -35,7 +38,7 @@ const EXIT_USAGE: u8 = 2;
 fn main() -> ExitCode {
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Request::Watch(plan)) => exit_code_of(supervisor::run(&plan)),
-        Ok(Request::Run(selected)) => run_from_file(&selected),
+        Ok(Request::Run(selected)) => run_from_file(selected),
         Ok(Request::Help) => print_and_succeed(cli::USAGE),
         Ok(Request::Version) => print_and_succeed(cli::VERSION),
         Err(error) => {
@@ -45,9 +48,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_from_file(selected: &Selected) -> ExitCode {
+fn run_from_file(selected: Selected) -> ExitCode {
     let plan = match config_file::load(&selected.config, &selected.names) {
-        Ok(plan) => plan,
+        Ok(plan) => Plan { options: selected.options, ..plan },
         Err(error) => {
             report::error(&error);
             return ExitCode::from(EXIT_USAGE);

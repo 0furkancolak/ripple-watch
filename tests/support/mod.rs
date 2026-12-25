@@ -3,7 +3,8 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::FromRawFd;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -34,7 +35,16 @@ pub struct Watch {
 pub struct Terminal {
     pub watch: Watch,
     controller: File,
+    /// Keeps the terminal alive after the program has ended.
+    user_side: File,
     screen: Vec<u8>,
+}
+
+/// How a terminal hands typed text over.
+#[derive(Debug, PartialEq)]
+pub enum Mode {
+    Lines,
+    SingleKeys,
 }
 
 impl Fixture {
@@ -92,8 +102,9 @@ impl Fixture {
     pub fn watch_in_terminal(&self, options: &[&str], command: &[&str]) -> Terminal {
         let (controller, terminal) = open_terminal();
         let stdin = terminal.try_clone().unwrap();
+        let user_side = terminal.try_clone().unwrap();
         let watch = self.start(options, command, stdin.into(), terminal.into());
-        Terminal { watch, controller, screen: Vec::new() }
+        Terminal { watch, controller, user_side, screen: Vec::new() }
     }
 
     /// Finds the programs in `directory` before all others.
@@ -211,6 +222,20 @@ impl Terminal {
             self.read_screen();
             self.screen().contains(text)
         });
+    }
+
+    pub fn wait_for_mode(&self, expected: Mode) {
+        wait_until(&format!("{expected:?}"), || self.mode() == expected);
+    }
+
+    fn mode(&self) -> Mode {
+        let mut mode = MaybeUninit::uninit();
+        // SAFETY: tcgetattr fills in the whole structure if it succeeds.
+        let mode: libc::termios = unsafe {
+            assert_eq!(libc::tcgetattr(self.user_side.as_raw_fd(), mode.as_mut_ptr()), 0);
+            mode.assume_init()
+        };
+        if mode.c_lflag & libc::ICANON == 0 { Mode::SingleKeys } else { Mode::Lines }
     }
 
     fn read_screen(&mut self) {

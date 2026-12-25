@@ -11,6 +11,7 @@ use crate::rule::{Order, Plan};
 pub struct Shared {
     pub activity: Activity,
     pub turns: Turns,
+    pub shows_summary: bool,
 }
 
 /// One rule's access to the shared state.
@@ -30,7 +31,7 @@ impl Shared {
             Order::Parallel => Turns::unlimited(),
             Order::Sequential => Turns::one_at_a_time(first_states.collect()),
         };
-        Self { activity: Activity::new(plan.rules.len()), turns }
+        Self { activity: Activity::new(plan.rules.len()), turns, shows_summary: plan.options.summary }
     }
 }
 
