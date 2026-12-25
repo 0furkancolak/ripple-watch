@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>A page falls into water and sends out ripples</title>
+  <defs>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#14808f"/>
+      <stop offset="1" stop-color="#0a3d5c"/>
+    </linearGradient>
+    <!-- Everything above the surface, whose front edge is the lower half of the smallest ring. -->
+    <clipPath id="above">
+      <path d="M0 0H1024V660H690A178 66 0 0 1 334 660H0Z"/>
+    </clipPath>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#water)"/>
+  <g fill="none" stroke-linecap="round">
+    <ellipse cx="512" cy="660" rx="404" ry="194" stroke="#4fc3c7" stroke-width="40"/>
+    <ellipse cx="512" cy="660" rx="282" ry="124" stroke="#a5ecdf" stroke-width="46"/>
+  </g>
+  <ellipse cx="512" cy="660" rx="178" ry="66" fill="#072c44"/>
+  <g clip-path="url(#above)">
+    <g transform="rotate(14 512 660)">
+      <rect x="362" y="176" width="300" height="580" rx="28" fill="#fff8e7"/>
+      <g fill="#f2925b">
+        <rect x="414" y="246" width="196" height="44" rx="22"/>
+        <rect x="414" y="338" width="196" height="44" rx="22"/>
+        <rect x="414" y="430" width="120" height="44" rx="22"/>
+      </g>
+    </g>
+  </g>
+</svg>
