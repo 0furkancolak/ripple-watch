@@ -423,7 +423,7 @@ impl<'a> Session<'a> {
             return;
         };
         match self.command_start_before(&change, evidence) {
-            Some(start) if self.paused_until.is_none() => self.record_disturbance(&change, start),
+            Some(start) if self.paused_until.is_none() => self.record_disturbance(&change, evidence, start),
             // The run after the pause sees it anyway.
             Some(_) if self.is_expected_during_pause(&change) => return self.absorb(&change),
             _ => {
@@ -495,9 +495,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn record_disturbance(&mut self, change: &Change, start: Instant) {
+    fn record_disturbance(&mut self, change: &Change, evidence: Evidence, start: Instant) {
         if let Change::Paths { reported, .. } = change {
-            reported.iter().for_each(|path| self.loop_guard.record(path, start.elapsed()));
+            for path in reported {
+                self.loop_guard.record(path, evidence.time_from(start, path));
+            }
         }
     }
 

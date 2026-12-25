@@ -48,3 +48,30 @@ fn events_are_trusted_once_the_window_is_over() {
     mark.trusted_from = Instant::now();
     assert!(!mark.is_later_than_change_of(directory.path()));
 }
+
+#[test]
+fn a_late_report_does_not_blur_the_time_of_a_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("file");
+    let start = Instant::now();
+    fs::write(&file, "").unwrap();
+    let written_after = start.elapsed();
+    thread::sleep(Duration::from_millis(300));
+
+    assert!(Evidence::Timestamps.time_from(start, &file) <= written_after);
+    // A scan only knows that the file changed since the one before.
+    let scan = Evidence::UnchangedAt(SystemTime::now());
+    assert!(scan.time_from(start, &file) >= Duration::from_millis(300));
+}
+
+#[test]
+fn a_change_before_the_start_is_timed_by_its_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("file");
+    fs::write(&file, "").unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    thread::sleep(Duration::from_millis(50));
+
+    assert!(Evidence::Timestamps.time_from(start, &file) >= Duration::from_millis(50));
+}

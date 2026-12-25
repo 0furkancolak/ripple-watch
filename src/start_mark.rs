@@ -54,6 +54,19 @@ impl Evidence {
             Self::UnchangedAt(time) => time <= end,
         }
     }
+
+    /// How long after `start` the path changed. The time of the report stands in when nothing better
+    /// is known, although a busy machine delivers some reports much later than others.
+    pub fn time_from(self, start: Instant, path: &Path) -> Duration {
+        let until_report = start.elapsed();
+        let Self::Timestamps = self else {
+            return until_report;
+        };
+        change_time(path)
+            .and_then(|change_time| change_time.elapsed().ok())
+            .filter(|age| *age <= until_report + TIMESTAMP_LAG)
+            .map_or(until_report, |age| until_report.saturating_sub(age))
+    }
 }
 
 /// When the path was changed or, if it is gone, when something was last removed around it.
