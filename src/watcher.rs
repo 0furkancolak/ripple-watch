@@ -4,17 +4,20 @@ use std::error::Error;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ignore::gitignore::Gitignore;
-use notify::{Event, EventHandler, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventHandler, EventKind, NullWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::ignore_rules::{self, IgnoreRules};
 use crate::rule::Rule;
+use crate::walk::Walk;
 
 mod arrivals;
 mod extensions;
+mod scanner;
 use extensions::Extensions;
+use scanner::{Scanner, Snapshot, State};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -36,6 +39,7 @@ pub struct Selection {
     paths: Vec<PathBuf>,
     ignored: Gitignore,
     extensions: Extensions,
+    poll: Option<Duration>,
 }
 
 /// Moves to the thread of its rule.
@@ -45,6 +49,8 @@ pub struct FileWatcher {
     backend: Backend,
     extensions: Extensions,
     roots: Vec<Root>,
+    /// `None` if the operating system reports the changes.
+    scanner: Option<Scanner>,
 }
 
 struct Root {
@@ -88,7 +94,7 @@ impl Selection {
         let ignored = ignore_rules::compile_patterns(&rule.all_ignore_patterns(), &base)
             .map_err(|error| format!("invalid ignore pattern: {error}"))?;
         let paths = rule.paths.iter().map(|path| base.join(path)).collect();
-        Ok(Self { base, paths, ignored, extensions: Extensions::new(&rule.extensions) })
+        Ok(Self { base, paths, ignored, extensions: Extensions::new(&rule.extensions), poll: rule.poll })
     }
 
     pub fn base(&self) -> &Path {
@@ -98,6 +104,11 @@ impl Selection {
     pub fn exists(&self) -> bool {
         self.base.exists() && self.paths.iter().all(|path| path.exists())
     }
+}
+
+/// For polling, which needs no notifications.
+pub fn silent_backend() -> Backend {
+    Box::new(NullWatcher)
 }
 
 /// Connects to the operating system's notifications.
@@ -123,7 +134,32 @@ impl FileWatcher {
             root.register(&mut *backend)
                 .map_err(|error| format!("cannot watch {:?}: {error}", root.directory))?;
         }
-        Ok(Self { backend, extensions: selection.extensions.clone(), roots })
+        let extensions = selection.extensions.clone();
+        let scanner =
+            selection.poll.map(|interval| Scanner::new(interval, || take_snapshot(&mut roots, &extensions)));
+        Ok(Self { backend, extensions, roots, scanner })
+    }
+
+    /// `None` without polling.
+    pub fn time_until_scan(&self) -> Option<Duration> {
+        self.scanner.as_ref().map(Scanner::time_until_next)
+    }
+
+    /// Makes the next scan due.
+    pub fn hurry_scan(&mut self) {
+        if let Some(scanner) = &mut self.scanner {
+            scanner.hurry();
+        }
+    }
+
+    /// Looks for changes if this watcher polls. Also returns the time of the scan before.
+    pub fn scan(&mut self) -> Option<(Change, SystemTime)> {
+        let scanner = self.scanner.as_mut()?;
+        let (paths, previous) = scanner.scan(|| take_snapshot(&mut self.roots, &self.extensions));
+        if paths.is_empty() {
+            return None;
+        }
+        Some((Change::Paths { reported: paths.clone(), affected: paths }, previous))
     }
 
     /// Keeps the watch complete and tells whether the event is a change that matters.
@@ -161,6 +197,14 @@ impl FileWatcher {
     pub fn lost_directory(&self) -> Option<&Path> {
         self.roots.iter().find(|root| !root.is_in_place()).map(|root| root.directory.as_path())
     }
+}
+
+fn take_snapshot(roots: &mut [Root], extensions: &Extensions) -> Snapshot {
+    let mut snapshot = Snapshot::default();
+    for root in roots {
+        root.add_to(&mut snapshot, extensions);
+    }
+    snapshot
 }
 
 impl Root {
@@ -209,6 +253,23 @@ impl Root {
             files.extend(arrivals::files_below(path, rules, extensions));
         }
         files
+    }
+
+    fn add_to(&mut self, snapshot: &mut Snapshot, extensions: &Extensions) {
+        let rules = match &mut self.target {
+            Target::File(file) => {
+                if let Ok(metadata) = file.symlink_metadata() {
+                    snapshot.states.insert(file.clone(), State::of(&metadata));
+                }
+                return;
+            }
+            Target::Tree(rules) => rules,
+        };
+        let mut walk = Walk::below(&self.directory, rules);
+        for entry in walk.by_ref().filter(|entry| extensions.accept(&entry.path)) {
+            snapshot.states.insert(entry.path, State::of(&entry.metadata));
+        }
+        snapshot.unreadable.extend(walk.into_unreadable());
     }
 
     fn is_in_place(&self) -> bool {

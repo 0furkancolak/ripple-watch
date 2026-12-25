@@ -12,6 +12,8 @@ use crate::signal::Signal;
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
 const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 const MAX_MILLISECONDS: u64 = 10 * 60 * 1000;
+/// Faster polling keeps the processor busy for nothing.
+const MIN_POLL_MILLISECONDS: u64 = 50;
 const MAX_TIMEOUT_MILLISECONDS: u64 = 24 * 60 * 60 * 1000;
 
 /// Everything that runs side by side in one process.
@@ -46,6 +48,8 @@ pub struct Rule {
     /// Without the leading dot. Empty means that every file counts.
     pub extensions: Vec<String>,
     pub wait_for_removed: bool,
+    /// Look at the files this often instead of relying on the system.
+    pub poll: Option<Duration>,
     pub on_busy: OnBusy,
     pub postpone: bool,
     pub debounce: Duration,
@@ -101,6 +105,7 @@ impl Default for Rule {
             ignore_patterns: Vec::new(),
             extensions: Vec::new(),
             wait_for_removed: false,
+            poll: None,
             on_busy: OnBusy::Restart,
             postpone: false,
             debounce: DEFAULT_DEBOUNCE,
@@ -199,6 +204,10 @@ pub fn duration_from(milliseconds: u64) -> Result<Duration, String> {
 /// Builds and test suites may take long.
 pub fn timeout_from(milliseconds: u64) -> Result<Duration, String> {
     duration_within(milliseconds, 1..=MAX_TIMEOUT_MILLISECONDS)
+}
+
+pub fn poll_interval_from(milliseconds: u64) -> Result<Duration, String> {
+    duration_within(milliseconds, MIN_POLL_MILLISECONDS..=MAX_MILLISECONDS)
 }
 
 fn duration_within(milliseconds: u64, range: RangeInclusive<u64>) -> Result<Duration, String> {

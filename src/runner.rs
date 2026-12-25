@@ -16,7 +16,7 @@ use crate::report;
 use crate::rule::{CommandLine, Rule};
 use crate::shared::Member;
 use crate::signal::Signal;
-use crate::start_mark::{self, StartMark};
+use crate::start_mark::{Evidence, StartMark};
 use crate::terminal;
 
 pub struct Runner<'a> {
@@ -75,12 +75,13 @@ impl<'a> Runner<'a> {
     }
 
     /// True if the change is older than the latest start, so that run has already seen it.
-    pub fn has_seen(&self, path: &Path) -> bool {
-        self.start_mark.is_later_than_change_of(path)
+    pub fn has_seen(&self, path: &Path, evidence: Evidence) -> bool {
+        // Every start comes with a scan, so a later one only finds news.
+        matches!(evidence, Evidence::Timestamps) && self.start_mark.is_later_than_change_of(path)
     }
 
-    pub fn was_busy_at_change_of(&self, path: &Path) -> bool {
-        self.is_busy() || changed_before(path, self.busy_until)
+    pub fn was_busy_at_change_of(&self, path: &Path, evidence: Evidence) -> bool {
+        self.is_busy() || self.busy_until.is_some_and(|end| evidence.allows_change_before(path, end))
     }
 
     pub fn latest(&self) -> &ChangedPaths {
@@ -302,10 +303,6 @@ fn report_hook(outcome: Outcome) {
     if !outcome.is_success() {
         report::warning(&format!("the command after the run ended: {outcome}"));
     }
-}
-
-fn changed_before(path: &Path, end: Option<SystemTime>) -> bool {
-    end.is_some_and(|end| start_mark::change_time(path).is_some_and(|change_time| change_time <= end))
 }
 
 /// Quotes only what would be ambiguous or unsafe to print as it is. Meant for the program name:

@@ -44,6 +44,7 @@ struct RuleContent {
     default_ignores: bool,
     #[serde(default)]
     wait_for_removed: bool,
+    poll: Option<u64>,
     on_busy: Option<String>,
     #[serde(default)]
     postpone: bool,
@@ -176,6 +177,9 @@ impl RuleContent {
         }
         if !self.placeholders {
             rule.placeholders = Placeholders::Disabled;
+        }
+        if let Some(poll) = self.poll {
+            rule.poll = Some(read("poll", rule::poll_interval_from(poll))?);
         }
         if let Some(on_busy) = self.on_busy {
             rule.on_busy = read("on-busy", rule::parse_on_busy(&on_busy))?;

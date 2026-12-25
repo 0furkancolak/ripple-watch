@@ -16,6 +16,7 @@ use crate::rule::{OnBusy, Rule};
 use crate::runner::Runner;
 use crate::shared::{Member, TurnState};
 use crate::signal::Signal;
+use crate::start_mark::Evidence;
 use crate::suggestion;
 use crate::watcher::{self, Backend, Change, FileWatcher, Selection};
 
@@ -88,7 +89,11 @@ pub fn open<'a>(
     let (inbox, messages) = mpsc::channel();
     let selection = Selection::new(rule)?;
     let sender = inbox.clone();
+    let is_polled = rule.poll.is_some();
     let new_backend = move || {
+        if is_polled {
+            return Ok(watcher::silent_backend());
+        }
         let sender = sender.clone();
         watcher::native_backend(move |event| {
             // The receiver is only gone while the program is ending.
@@ -157,7 +162,25 @@ impl<'a> Session<'a> {
                 Some(Message::ShowSummary) => self.show_summary(),
                 None => self.check_directories()?,
             }
-            self.runner.check();
+            self.check_command();
+            self.scan_if_due();
+        }
+    }
+
+    fn check_command(&mut self) {
+        let was_busy = self.runner.is_busy();
+        self.runner.check();
+        if was_busy && !self.runner.is_busy() {
+            // What the next scans find cannot come from the command then.
+            self.watcher.hurry_scan();
+        }
+    }
+
+    fn scan_if_due(&mut self) {
+        if self.watcher.time_until_scan() == Some(Duration::ZERO)
+            && let Some((change, previous_scan)) = self.watcher.scan()
+        {
+            self.handle_change(change, Evidence::UnchangedAt(previous_scan));
         }
     }
 
@@ -181,6 +204,7 @@ impl<'a> Session<'a> {
             Some(time) => time.min(check_interval),
             None => check_interval,
         };
+        let timeout = self.watcher.time_until_scan().map_or(timeout, |time| time.min(timeout));
         match self.messages.recv_timeout(timeout) {
             Ok(message) => Ok(Some(message)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
@@ -231,7 +255,7 @@ impl<'a> Session<'a> {
         if self.missing_directory.is_some() && !self.run_now {
             return Ok(Flow::Continue);
         }
-        self.runner.check();
+        self.check_command();
         if self.rule.needs_changed_files() && !self.find_files() {
             report::info("there is no changed file to give to the command, waiting for a change");
             self.changed = ChangedPaths::default();
@@ -355,13 +379,20 @@ impl<'a> Session<'a> {
     }
 
     fn handle_event(&mut self, event: notify::Result<Event>) -> Result<(), Box<dyn Error>> {
-        let Some(change) = self.read_event(event)?.and_then(|change| self.keep_news(change)) else {
-            return Ok(());
+        if let Some(change) = self.read_event(event)? {
+            self.handle_change(change, Evidence::Timestamps);
+        }
+        Ok(())
+    }
+
+    fn handle_change(&mut self, change: Change, evidence: Evidence) {
+        let Some(change) = self.keep_news(change, evidence) else {
+            return;
         };
-        match self.command_start_before(&change) {
+        match self.command_start_before(&change, evidence) {
             Some(start) if self.paused_until.is_none() => self.record_disturbance(&change, start),
             // The run after the pause sees it anyway.
-            Some(_) if self.is_expected_during_pause(&change) => return Ok(()),
+            Some(_) if self.is_expected_during_pause(&change) => return,
             _ => {
                 self.loop_guard.reset();
                 self.paused_until = None;
@@ -372,7 +403,6 @@ impl<'a> Session<'a> {
         }
         self.debounce.record(Instant::now());
         self.collect(change);
-        Ok(())
     }
 
     fn read_event(&mut self, event: notify::Result<Event>) -> notify::Result<Option<Change>> {
@@ -386,15 +416,15 @@ impl<'a> Session<'a> {
     }
 
     /// Removes what the current run has seen already, or what does not count while it is busy.
-    fn keep_news(&self, change: Change) -> Option<Change> {
+    fn keep_news(&self, change: Change, evidence: Evidence) -> Option<Change> {
         let drops_when_busy = self.rule.on_busy == OnBusy::Ignore;
         match change {
             Change::Unknown if drops_when_busy && self.runner.is_busy() => None,
             Change::Unknown => Some(change),
             Change::Paths { mut reported, affected } => {
                 reported.retain(|path| {
-                    !self.runner.has_seen(path)
-                        && !(drops_when_busy && self.runner.was_busy_at_change_of(path))
+                    !self.runner.has_seen(path, evidence)
+                        && !(drops_when_busy && self.runner.was_busy_at_change_of(path, evidence))
                 });
                 (!reported.is_empty()).then_some(Change::Paths { reported, affected })
             }
@@ -403,13 +433,13 @@ impl<'a> Session<'a> {
 
     /// The start of the command, of this rule or another one, that may have made the change. Only a
     /// guess while a command is active, the loop guard looks for the repetition.
-    fn command_start_before(&self, change: &Change) -> Option<Instant> {
+    fn command_start_before(&self, change: &Change, evidence: Evidence) -> Option<Instant> {
         let Change::Paths { reported, .. } = change else {
             return None;
         };
         let starts: Option<Vec<Instant>> = reported
             .iter()
-            .map(|path| self.member.shared.activity.latest_start_before_change_of(path))
+            .map(|path| self.member.shared.activity.latest_start_before_change_of(path, evidence))
             .collect();
         starts?.into_iter().max()
     }
@@ -456,6 +486,9 @@ impl<'a> Session<'a> {
     /// Drops changes that happened before the next start, because that run sees them anyway.
     /// Without this, a command that writes a file while stopping would restart itself forever.
     fn discard_seen_changes(&mut self) -> Result<Flow, Box<dyn Error>> {
+        if let Some((change, _)) = self.watcher.scan() {
+            self.collect(change);
+        }
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::Quit => return Ok(Flow::Quit),

@@ -29,6 +29,7 @@ What to watch:
                         Also react to temporary editor files and .DS_Store
       --wait-for-removed
                         Wait for a removed directory to come back instead of exiting
+      --poll MS         Look at the files this often, for network drives
 
 When to run:
       --on-busy MODE    What a change does while the command runs (default: restart)
@@ -67,7 +68,7 @@ and the result in RIPPLE_WATCH_EXIT_CODE and RIPPLE_WATCH_DURATION_MS.
 In a terminal, press Enter to run COMMAND again or h for the other keys.";
 
 /// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 12] = [
+const VALUE_OPTIONS: [&str; 13] = [
     "--watch",
     "--ignore",
     "--exts",
@@ -80,6 +81,7 @@ const VALUE_OPTIONS: [&str; 12] = [
     "--timeout",
     "--on-success",
     "--on-failure",
+    "--poll",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -176,6 +178,10 @@ fn apply_option(
         "--signal" => rule.stop_signal = parsed_value_of(option, values, Signal::parse)?,
         "--reload-signal" => {
             rule.reload_signal = Some(parsed_value_of(option, values, Signal::parse)?);
+        }
+        "--poll" => {
+            let parse = |text: &str| parse_number(text).and_then(rule::poll_interval_from);
+            rule.poll = Some(parsed_value_of(option, values, parse)?);
         }
         "--timeout" => {
             let parse = |text: &str| parse_number(text).and_then(rule::timeout_from);

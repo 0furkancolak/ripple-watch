@@ -15,6 +15,7 @@ fn every_key_reaches_the_rule() {
         exts = [".rs", "toml"]
         default-ignores = false
         wait-for-removed = true
+        poll = 1000
         on-busy = "queue"
         postpone = true
         debounce = 20
@@ -38,6 +39,7 @@ fn every_key_reaches_the_rule() {
         extensions: vec!["rs".into(), "toml".into()],
         default_ignores: DefaultIgnores::Disabled,
         wait_for_removed: true,
+        poll: Some(Duration::from_secs(1)),
         on_busy: OnBusy::Queue,
         postpone: true,
         debounce: Duration::from_millis(20),

@@ -22,6 +22,7 @@ mod start_mark;
 mod suggestion;
 mod supervisor;
 mod terminal;
+mod walk;
 mod watcher;
 
 use std::error::Error;

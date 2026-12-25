@@ -37,9 +37,28 @@ impl StartMark {
     }
 }
 
+/// What is known about the time of a change.
+#[derive(Clone, Copy)]
+pub enum Evidence {
+    /// The file system stored it.
+    Timestamps,
+    /// The change was found by a scan, and an earlier scan at this time had not found it. Clocks of
+    /// file servers do not matter then.
+    UnchangedAt(SystemTime),
+}
+
+impl Evidence {
+    pub fn allows_change_before(self, path: &Path, end: SystemTime) -> bool {
+        match self {
+            Self::Timestamps => change_time(path).is_some_and(|change_time| change_time <= end),
+            Self::UnchangedAt(time) => time <= end,
+        }
+    }
+}
+
 /// When the path was changed or, if it is gone, when something was last removed around it.
 /// `None` means unknown.
-pub fn change_time(path: &Path) -> Option<SystemTime> {
+fn change_time(path: &Path) -> Option<SystemTime> {
     match path.symlink_metadata() {
         Ok(metadata) => status_change_time(&metadata),
         Err(error) if is_missing(&error) => {
