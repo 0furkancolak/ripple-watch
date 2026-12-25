@@ -1,0 +1,9 @@
+# Read by packaging/licenses.py.
+
+# Copyright holders of crates that come without a licence file. The first entry that fits counts.
+# "source" says where the name was found.
+
+[[holder]]
+crates = ["block2 *", "dispatch2 *", "objc-sys *", "objc2 *", "objc2-*"]
+notice = "Copyright 2026 Mads Marquart"
+source = "https://github.com/madsmtm/objc2 LICENSE-MIT.txt"
