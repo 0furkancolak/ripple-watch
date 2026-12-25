@@ -101,9 +101,9 @@ fn notifications_announce_failures_and_the_recovery() {
     );
     std::fs::rename(fixture.path(NOTIFIER), programs.path().join(NOTIFIER)).unwrap();
     let command = ["sh", "-c", "test ! -e broken", "made-up-secret"];
-    let _watch = fixture.watch_with_programs(programs.path(), &["--notify", "--on-busy", "queue"], &command);
+    let watch = fixture.watch_with_programs(programs.path(), &["--notify", "--on-busy", "queue"], &command);
 
-    std::thread::sleep(Duration::from_millis(500));
+    watch.wait_for_output("command ended");
     fixture.write("broken", "");
     assert_eq!(fixture.wait_for_runs(1), ["sh failed: exit status: 1"]);
     std::fs::remove_file(fixture.path("broken")).unwrap();

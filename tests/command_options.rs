@@ -24,9 +24,9 @@ fn changed_paths_replace_placeholders() {
 fn one_argument_per_changed_file() {
     let fixture = Fixture::new();
     let script = fixture.script("printf '%s ' \"$@\" >> $LOG; echo >> $LOG");
-    let _watch =
+    let watch =
         fixture.watch(&["--debounce", "300", "--exts", "a"], &["sh", "-c", &script, "sh", "{name}", "{dir}"]);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    watch.wait_for_output("waiting for a change");
     fixture.write("1.a", "");
     fixture.write("2.a", "");
     let root = fixture.path("").canonicalize().unwrap();
