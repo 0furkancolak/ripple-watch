@@ -6,6 +6,8 @@ mod ignore_rules;
 mod keyboard;
 mod label;
 mod loop_guard;
+mod notification;
+mod outcome;
 mod output;
 mod placeholders;
 mod process;

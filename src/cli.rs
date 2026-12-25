@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config_file;
-use crate::rule::{self, DefaultIgnores, Order, Placeholders, Plan, Rule};
+use crate::rule::{self, CommandLine, DefaultIgnores, Order, Placeholders, Plan, Rule};
 use crate::signal::Signal;
 
 #[cfg(test)]
@@ -45,6 +45,14 @@ How to stop COMMAND:
       --reload-signal NAME
                         Send this to the running COMMAND instead of restarting it
 
+After a run:
+      --on-success SCRIPT
+                        Give this to `sh -c` when COMMAND ends with status 0
+      --on-failure SCRIPT
+                        The same for any other end, except for being restarted
+      --notify          Show a desktop notification for a failure and the recovery
+      --quiet           Show the output of COMMAND only if it fails
+
 Other:
       --clear           Clear the terminal before every run
       --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
@@ -53,11 +61,12 @@ Other:
 
 {path}, {dir} and {name} in ARGS stand for the changed files, with one argument each.
 COMMAND finds the changed paths in RIPPLE_WATCH_CHANGED_PATHS, one per line.
-RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete.
+RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete. SCRIPT gets the same,
+and the result in RIPPLE_WATCH_EXIT_CODE and RIPPLE_WATCH_DURATION_MS.
 In a terminal, press Enter to run COMMAND again.";
 
 /// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 10] = [
+const VALUE_OPTIONS: [&str; 12] = [
     "--watch",
     "--ignore",
     "--exts",
@@ -68,6 +77,8 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--signal",
     "--reload-signal",
     "--timeout",
+    "--on-success",
+    "--on-failure",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -158,6 +169,10 @@ fn apply_option(
         "--postpone" => rule.postpone = true,
         "--debounce" => rule.debounce = parsed_value_of(option, values, parse_duration)?,
         "--grace" => rule.grace = parsed_value_of(option, values, parse_duration)?,
+        "--quiet" => rule.quiet = true,
+        "--notify" => rule.notify = true,
+        "--on-success" => rule.on_success = Some(CommandLine::shell(&text_value_of(option, values)?)),
+        "--on-failure" => rule.on_failure = Some(CommandLine::shell(&text_value_of(option, values)?)),
         "--no-placeholders" => rule.placeholders = Placeholders::Disabled,
         "--clear" => rule.clear = true,
         _ => return Err(format!("unknown option {}", name_of(option))),

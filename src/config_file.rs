@@ -53,6 +53,12 @@ struct RuleContent {
     reload_signal: Option<String>,
     timeout: Option<u64>,
     #[serde(default)]
+    quiet: bool,
+    #[serde(default)]
+    notify: bool,
+    on_success: Option<CommandContent>,
+    on_failure: Option<CommandContent>,
+    #[serde(default)]
     clear: bool,
     #[serde(default = "enabled")]
     placeholders: bool,
@@ -158,6 +164,10 @@ impl RuleContent {
             wait_for_removed: self.wait_for_removed,
             postpone: self.postpone,
             clear: self.clear,
+            quiet: self.quiet,
+            notify: self.notify,
+            on_success: self.on_success.map(CommandContent::into_command_line),
+            on_failure: self.on_failure.map(CommandContent::into_command_line),
             command: self.command.into_command_line(),
             ..Rule::default()
         };

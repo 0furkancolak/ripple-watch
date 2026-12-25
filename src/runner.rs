@@ -5,12 +5,14 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::changed_paths::ChangedPaths;
+use crate::changed_paths::{ChangedPaths, Variable};
+use crate::notification;
+use crate::outcome::{self, Outcome};
 use crate::output::{Capture, Style};
 use crate::placeholders;
 use crate::process::{Run, StopOutcome};
 use crate::report;
-use crate::rule::Rule;
+use crate::rule::{CommandLine, Rule};
 use crate::shared::Member;
 use crate::signal::Signal;
 use crate::start_mark::{self, StartMark};
@@ -24,16 +26,25 @@ pub struct Runner<'a> {
     style: Style,
     late_event_window: Duration,
     start_mark: StartMark,
-    started: Instant,
-    /// The latest moment at which an earlier command ran, apart from what it left in the background.
+    command: Option<Job>,
+    /// Runs after the command, which may have left background processes behind.
+    hook: Option<Job>,
+    /// The latest moment at which a job was at work, apart from what it left in the background.
     busy_until: Option<SystemTime>,
-    is_busy: bool,
     /// Changes given to a run that has not finished on its own yet.
     unprocessed: ChangedPaths,
     /// Changes given to the latest run.
     latest: ChangedPaths,
-    run: Option<Run>,
+    /// The end of the latest run that was not cut short.
+    previous_outcome: Option<Outcome>,
+}
+
+struct Job {
+    run: Run,
     capture: Capture,
+    started: Instant,
+    /// False once only background processes are left.
+    is_at_work: bool,
 }
 
 impl<'a> Runner<'a> {
@@ -44,22 +55,25 @@ impl<'a> Runner<'a> {
             style,
             late_event_window,
             start_mark: StartMark::place(late_event_window),
-            started: Instant::now(),
+            command: None,
+            hook: None,
             busy_until: None,
-            is_busy: false,
             unprocessed: ChangedPaths::default(),
             latest: ChangedPaths::default(),
-            run: None,
-            capture: Capture::default(),
+            previous_outcome: None,
         }
     }
 
     pub fn is_active(&self) -> bool {
-        self.run.is_some()
+        self.command.is_some() || self.hook.is_some()
     }
 
     pub fn is_busy(&self) -> bool {
-        self.is_busy
+        self.is_command_at_work() || self.hook.as_ref().is_some_and(|hook| hook.is_at_work)
+    }
+
+    pub fn is_command_at_work(&self) -> bool {
+        self.command.as_ref().is_some_and(|command| command.is_at_work)
     }
 
     /// True if the change is older than the latest start, so that run has already seen it.
@@ -68,7 +82,7 @@ impl<'a> Runner<'a> {
     }
 
     pub fn was_busy_at_change_of(&self, path: &Path) -> bool {
-        self.is_busy || changed_before(path, self.busy_until)
+        self.is_busy() || changed_before(path, self.busy_until)
     }
 
     pub fn latest(&self) -> &ChangedPaths {
@@ -86,75 +100,137 @@ impl<'a> Runner<'a> {
         }
         let program = &self.rule.command.program;
         report::info(&format!("running {}", describe_program(program)));
-        self.started = Instant::now();
-        match self.start_process(&changed) {
-            Ok(()) => {
-                self.is_busy = true;
+        self.latest = changed.clone();
+        match self.start_command(&changed) {
+            Ok(command) => {
+                self.command = Some(command);
+                self.unprocessed = changed;
                 self.member.set_active();
             }
-            // The next change may bring the program back, for example a script or a build result.
-            Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
+            Err(error) => {
+                // The next change may bring the program back, for example a script or a build result.
+                report::error(&format!("cannot start {program:?}: {error}; waiting for a change"));
+                self.finish(Outcome::NotStarted, Duration::ZERO);
+            }
         }
-        self.latest = changed.clone();
-        self.unprocessed = changed;
     }
 
-    fn start_process(&mut self, changed: &ChangedPaths) -> io::Result<()> {
-        let (sinks, capture) = self.style.open()?;
-        let environment = changed.to_environment();
-        let run = if self.rule.needs_changed_files() {
+    fn start_command(&self, changed: &ChangedPaths) -> io::Result<Job> {
+        let mut environment = changed.to_environment().to_vec();
+        environment.extend(outcome::empty_environment());
+        let style = if self.rule.quiet { self.style.clone().hold() } else { self.style.clone() };
+        if self.rule.needs_changed_files() {
             let command = placeholders::fill(&self.rule.command, &changed.existing_files());
-            Run::start(&command, &environment, sinks)?
-        } else {
-            Run::start(&self.rule.command, &environment, sinks)?
-        };
-        self.run = Some(run);
-        self.capture = capture;
-        Ok(())
+            return Job::start(&command, &environment, &style);
+        }
+        Job::start(&self.rule.command, &environment, &style)
     }
 
-    /// Notices and reports the end of the command.
+    /// Notices and reports the end of the command and of what follows it.
     pub fn check(&mut self) {
-        let Some(run) = &mut self.run else {
+        if let Some(command) = &mut self.command
+            && let Some(outcome) = command.take_outcome()
+        {
+            let duration = command.started.elapsed();
+            if !outcome.is_success() {
+                command.capture.release();
+            }
+            report::info(&format!("command ended: {outcome} after {duration:.1?}"));
+            self.finish(outcome, duration);
+        }
+        if let Some(hook) = &mut self.hook
+            && let Some(outcome) = hook.take_outcome()
+        {
+            report_hook(outcome);
+            self.busy_until = Some(SystemTime::now());
+        }
+        self.forget_ended_jobs();
+        self.stop_overdue_job();
+    }
+
+    /// Follows every run that was not cut short by a change.
+    fn finish(&mut self, outcome: Outcome, duration: Duration) {
+        self.unprocessed = ChangedPaths::default();
+        self.busy_until = Some(SystemTime::now());
+        if self.rule.notify {
+            self.notify(outcome);
+        }
+        self.previous_outcome = Some(outcome);
+        self.start_hook(outcome, duration);
+    }
+
+    fn start_hook(&mut self, outcome: Outcome, duration: Duration) {
+        let hook = if outcome.is_success() { &self.rule.on_success } else { &self.rule.on_failure };
+        let Some(command) = hook else {
             return;
         };
-        match run.take_exit_status() {
-            Ok(None) => {}
-            Ok(Some(status)) => {
-                self.capture.drain();
-                report::info(&format!("command ended: {status} after {:.1?}", self.started.elapsed()));
-                self.unprocessed = ChangedPaths::default();
-                self.set_idle();
+        let mut environment = self.latest.to_environment().to_vec();
+        environment.extend(outcome.to_environment(duration));
+        match Job::start(command, &environment, &self.style) {
+            Ok(job) => {
+                self.hook = Some(job);
+                self.member.set_active();
             }
-            Err(error) => {
-                report::warning(&format!("cannot read the exit status: {error}"));
-                self.set_idle();
-            }
-        }
-        if self.run.as_mut().is_some_and(Run::is_gone) {
-            self.set_inactive();
-        }
-        if self.is_overdue() {
-            self.end_overdue_run();
+            Err(error) => report::warning(&format!("cannot start {:?}: {error}", command.program)),
         }
     }
 
-    fn is_overdue(&self) -> bool {
-        self.is_busy && self.rule.timeout.is_some_and(|timeout| self.started.elapsed() >= timeout)
+    /// Announces every failure, but a success only if it is news.
+    fn notify(&self, outcome: Outcome) {
+        let program = describe_program(&self.rule.command.program);
+        let has_failed_before = self.previous_outcome.is_some_and(|previous| !previous.is_success());
+        let text = match outcome.is_success() {
+            true if !has_failed_before => return,
+            true => format!("{program} works again"),
+            false => format!("{program} failed: {outcome}"),
+        };
+        let title = match &self.rule.name {
+            Some(name) => format!("ripple-watch: {name}"),
+            None => "ripple-watch".to_string(),
+        };
+        if let Err(error) = notification::show(&title, &text) {
+            report::warning(&format!("cannot show a notification: {error}"));
+        }
     }
 
-    fn end_overdue_run(&mut self) {
-        report::warning(&format!("command timed out after {:.1?}", self.started.elapsed()));
-        if let Some(run) = self.run.take() {
-            self.stop_run(run);
+    fn forget_ended_jobs(&mut self) {
+        if !self.is_active() {
+            return;
         }
-        self.unprocessed = ChangedPaths::default();
+        for job in [&mut self.command, &mut self.hook] {
+            if job.as_mut().is_some_and(|job| job.run.is_gone()) {
+                *job = None;
+            }
+        }
+        if !self.is_active() {
+            self.member.set_inactive();
+        }
+    }
+
+    fn stop_overdue_job(&mut self) {
+        let Some(timeout) = self.rule.timeout else {
+            return;
+        };
+        if let Some(command) = self.command.take_if(|command| command.is_overdue(timeout)) {
+            let duration = command.started.elapsed();
+            report::warning(&format!("command timed out after {duration:.1?}"));
+            let capture = self.stop_job(command);
+            capture.release();
+            self.finish(Outcome::TimedOut, duration);
+        }
+        if let Some(hook) = self.hook.take_if(|hook| hook.is_overdue(timeout)) {
+            self.stop_job(hook);
+            report_hook(Outcome::TimedOut);
+        }
+        if !self.is_active() {
+            self.member.set_inactive();
+        }
     }
 
     /// Tells the running command to take the changes in by itself.
     pub fn reload(&mut self, signal: Signal) {
-        if let Some(run) = &mut self.run {
-            match run.signal_leader(signal) {
+        if let Some(command) = &mut self.command {
+            match command.run.signal_leader(signal) {
                 Ok(()) => report::info(&format!("sent {signal} to the command")),
                 Err(error) => report::warning(&format!("cannot send {signal}: {error}")),
             }
@@ -166,15 +242,18 @@ impl<'a> Runner<'a> {
     pub fn stop(&mut self) -> ChangedPaths {
         // Reports the status of a command that has just ended on its own.
         self.check();
-        if let Some(run) = self.run.take() {
-            self.stop_run(run);
+        if self.is_active() {
+            for job in [self.command.take(), self.hook.take()].into_iter().flatten() {
+                self.stop_job(job);
+            }
+            self.member.set_inactive();
         }
         std::mem::take(&mut self.unprocessed)
     }
 
-    fn stop_run(&mut self, run: Run) {
-        let outcome = run.stop(self.rule.stop_signal, self.rule.grace);
-        self.capture.drain();
+    fn stop_job(&mut self, job: Job) -> Capture {
+        let outcome = job.run.stop(self.rule.stop_signal, self.rule.grace);
+        job.capture.drain();
         match outcome {
             StopOutcome::Terminated => report::info("previous run stopped"),
             StopOutcome::Killed => report::info("previous run killed after the grace period"),
@@ -182,20 +261,44 @@ impl<'a> Runner<'a> {
                 report::warning("some processes of the previous run could not be stopped");
             }
         }
-        self.set_inactive();
-    }
-
-    fn set_idle(&mut self) {
-        if self.is_busy {
-            self.is_busy = false;
+        if job.is_at_work {
             self.busy_until = Some(SystemTime::now());
         }
+        job.capture
+    }
+}
+
+impl Job {
+    fn start(command: &CommandLine, environment: &[Variable], style: &Style) -> io::Result<Self> {
+        let (sinks, capture) = style.open()?;
+        let run = Run::start(command, environment, sinks)?;
+        Ok(Self { run, capture, started: Instant::now(), is_at_work: true })
     }
 
-    fn set_inactive(&mut self) {
-        self.set_idle();
-        self.run = None;
-        self.member.set_inactive();
+    /// Returns the end of the program once. Its background processes may go on.
+    fn take_outcome(&mut self) -> Option<Outcome> {
+        let status = match self.run.take_exit_status() {
+            Ok(status) => status?,
+            Err(error) => {
+                report::warning(&format!("cannot read the exit status: {error}"));
+                self.is_at_work = false;
+                return None;
+            }
+        };
+        self.is_at_work = false;
+        self.capture.drain();
+        Some(Outcome::Exited(status))
+    }
+
+    fn is_overdue(&self, timeout: Duration) -> bool {
+        self.is_at_work && self.started.elapsed() >= timeout
+    }
+}
+
+/// Success goes without saying.
+fn report_hook(outcome: Outcome) {
+    if !outcome.is_success() {
+        report::warning(&format!("the command after the run ended: {outcome}"));
     }
 }
 

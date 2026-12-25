@@ -236,7 +236,7 @@ impl<'a> Session<'a> {
 
     /// The user may still ask for a real restart.
     fn due_reload_signal(&self) -> Option<Signal> {
-        self.rule.reload_signal.filter(|_| self.runner.is_busy() && !self.run_now)
+        self.rule.reload_signal.filter(|_| self.runner.is_command_at_work() && !self.run_now)
     }
 
     /// Makes sure that there is a file for the next run. The user may repeat the latest one.

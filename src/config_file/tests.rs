@@ -21,6 +21,10 @@ fn every_key_reaches_the_rule() {
         grace = 30
         signal = "INT"
         timeout = 40
+        quiet = true
+        notify = true
+        on-success = "echo ok"
+        on-failure = ["echo", "failed"]
         clear = true
         placeholders = false
         command = ["cargo", "build"]
@@ -43,6 +47,10 @@ fn every_key_reaches_the_rule() {
         timeout: Some(Duration::from_millis(40)),
         clear: true,
         placeholders: Placeholders::Disabled,
+        quiet: true,
+        notify: true,
+        on_success: Some(CommandLine::shell("echo ok")),
+        on_failure: Some(CommandLine { program: "echo".into(), arguments: vec!["failed".into()] }),
         command: CommandLine { program: "cargo".into(), arguments: vec!["build".into()] },
     };
     assert_eq!(plan, Plan { rules: vec![expected], order: Order::Sequential });

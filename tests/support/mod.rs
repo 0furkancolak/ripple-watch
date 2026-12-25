@@ -1,10 +1,11 @@
 #![expect(dead_code, reason = "every test file uses a part of it")]
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::ptr;
 use std::thread;
@@ -95,9 +96,31 @@ impl Fixture {
         Terminal { watch, controller, screen: Vec::new() }
     }
 
+    /// Finds the programs in `directory` before all others.
+    pub fn watch_with_programs(&self, directory: &Path, options: &[&str], command: &[&str]) -> Watch {
+        let path = format!("{}:{}", directory.display(), std::env::var("PATH").unwrap());
+        self.start_with_path(path.as_ref(), options, command, Stdio::null(), Stdio::null())
+    }
+
+    pub fn watch_with_only_programs(&self, directory: &Path, options: &[&str], command: &[&str]) -> Watch {
+        self.start_with_path(directory.as_os_str(), options, command, Stdio::null(), Stdio::null())
+    }
+
     fn start(&self, options: &[&str], command: &[&str], stdin: Stdio, stdout: Stdio) -> Watch {
+        self.start_with_path(&std::env::var_os("PATH").unwrap(), options, command, stdin, stdout)
+    }
+
+    fn start_with_path(
+        &self,
+        path: &OsStr,
+        options: &[&str],
+        command: &[&str],
+        stdin: Stdio,
+        stdout: Stdio,
+    ) -> Watch {
         let output = self.outside.path().join("output");
         let program = Command::new(env!("CARGO_BIN_EXE_ripple-watch"))
+            .env("PATH", path)
             .args(options)
             .args(command)
             .current_dir(self.watched.path())

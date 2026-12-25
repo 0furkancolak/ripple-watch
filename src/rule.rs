@@ -50,6 +50,11 @@ pub struct Rule {
     pub timeout: Option<Duration>,
     pub clear: bool,
     pub placeholders: Placeholders,
+    /// Shows the command's output only if it fails.
+    pub quiet: bool,
+    pub notify: bool,
+    pub on_success: Option<CommandLine>,
+    pub on_failure: Option<CommandLine>,
     pub command: CommandLine,
 }
 
@@ -98,6 +103,10 @@ impl Default for Rule {
             timeout: None,
             clear: false,
             placeholders: Placeholders::Enabled,
+            quiet: false,
+            notify: false,
+            on_success: None,
+            on_failure: None,
             command: CommandLine::default(),
         }
     }
@@ -125,6 +134,11 @@ impl Rule {
     pub fn finish(mut self) -> Result<Self, String> {
         if self.command.program.is_empty() {
             return Err("the command is empty".into());
+        }
+        for hook in [&self.on_success, &self.on_failure].into_iter().flatten() {
+            if hook.program.is_empty() {
+                return Err("the command after a run is empty".into());
+            }
         }
         if self.reload_signal.is_some() && self.on_busy != OnBusy::Restart {
             return Err("a reload signal replaces a restart and does not work with queue or ignore".into());
