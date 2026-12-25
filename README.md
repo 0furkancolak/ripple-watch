@@ -10,6 +10,17 @@ Dosya değişince verdiğiniz komutu veya ayar dosyasındaki kuralları yeniden 
 
 **Paketten:** Sürümler yayınlandığında paketleri [Releases](https://github.com/0furkancolak/ripple-watch/releases) sayfasından indirebilirsiniz. macOS (Apple Silicon) için `.zip`, Linux (x86_64, glibc 2.35 veya yenisi) için `.tar.gz` hazırlanır.
 
+macOS'ta:
+
+```sh
+unzip ripple-watch-0.1.0-aarch64-apple-darwin.zip
+mkdir -p ~/.local/bin
+cp ripple-watch-0.1.0-aarch64-apple-darwin/ripple-watch ~/.local/bin/
+ripple-watch --version
+```
+
+Linux'ta:
+
 ```sh
 tar -xzf ripple-watch-0.1.0-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin
@@ -174,6 +185,7 @@ ripple-watch --exts md -- sh -c 'wc -w "$@"' sh {path}
 - `{path}` tam yol, `{dir}` dizini, `{name}` dosya adıdır. Yer tutuculu argüman her dosya için bir kez yazılır, aynı sonuçlar tekrarlanmaz.
 - Değerler kabuktan geçmez, bu yüzden boşluk veya `$(...)` içeren adlar zarar veremez. Yer tutucu `sh -c` gibi bir yorumlayıcının koduna yazılırsa program başlamaz ve doğrusunu gösterir.
 - Yalnızca var olan dosyalar verilir. Verilecek dosya yoksa komut çalışmaz, ilk çalışma da bir değişiklik bekler. Enter son dosyaları yeniden verir.
+- macOS'un varsayılan kabuğu zsh, `echo {name} > dosya` satırındaki `{name}` sözcüğünü yönlendirmenin parçası sayar ve programa iletmez. Çıktıyı yönlendirirken yer tutucuyu tırnak içinde yazabilirsiniz: `echo '{name}' > dosya`.
 
 ### Kancalar
 
@@ -222,8 +234,8 @@ Komutun hata vermesi veya hiç başlatılamaması (örneğin adı yanlış yazı
 
 ## Nasıl çalışır
 
-- **İzleme:** `notify` kütüphanesi Linux'ta inotify, macOS'ta FSEvents kullanır. İzleme ilk çalışmadan önce başlar. Linux'ta yok sayılan dizinler hiç izlenmez, okunamayan dizinler için uyarı yazılır ve devam edilir. Tek dosya izlenirken üst dizin dinlenir, böylece editörün dosyayı yenisiyle değiştirmesi izlemeyi koparmaz.
-- **Yok sayma:** Öncelik sırası `-i` kalıpları, en yakından depo köküne doğru `.gitignore` dosyaları, `.git/info/exclude` ve genel git ayarıdır. `.git` her zaman yok sayılır. Değişen `.gitignore` hemen geçerli olur, bozuk satırlar uyarıyla atlanır. `-i` kalıpları programın çalıştırıldığı dizine göredir ve `!kalıp` ile bir dosya geri alınabilir. `-w` ile açıkça verilen yolun kendisi yok sayılmaz.
+- **İzleme:** `notify` kütüphanesi Linux'ta inotify, macOS'ta FSEvents kullanır. İzleme ilk çalışmadan önce başlar. Linux'ta yok sayılan dizinler hiç izlenmez, okunamayan dizinler için uyarı yazılır ve devam edilir. macOS'ta kendi okunamayan dizinlerinizdeki değişiklikler de bildirilir. Tek dosya izlenirken üst dizin dinlenir, böylece editörün dosyayı yenisiyle değiştirmesi izlemeyi koparmaz.
+- **Yok sayma:** Öncelik sırası `-i` kalıpları, en yakından depo köküne doğru `.gitignore` dosyaları, `.git/info/exclude` ve genel git ayarıdır. `.git` her zaman yok sayılır. Değişen `.gitignore` hemen geçerli olur, bozuk satırlar uyarıyla atlanır. Git deposunda `core.ignorecase` açıksa (macOS'ta genellikle açıktır) bu dosyalardaki kalıplarda git gibi büyük küçük harf ayrımı yapılmaz. `-i` kalıpları programın çalıştırıldığı dizine göredir ve `!kalıp` ile bir dosya geri alınabilir. `-w` ile açıkça verilen yolun kendisi yok sayılmaz.
 - **Varsayılan olarak yok sayılanlar:** Editörlerin bıraktığı geçici dosyalar çalışma başlatmaz. Bu kalıplar `.gitignore` dosyalarından önce gelir. Tamamını `--no-default-ignores` ile, tek bir kalıbı örneğin `-i '!*~'` ile kapatabilirsiniz.
   - vim: `.*.sw[l-px]`, `.sw[l-px]` (`.swp`, `.swo`, `.swx` gibi takas dosyaları), `.*.swpx`, `.swpx` ve `4913`
   - yedekler: `*~`
@@ -249,8 +261,8 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 
 ## Sınırlar
 
-- **macOS'ta denenmedi.** Kod `aarch64-apple-darwin` hedefi için clippy denetiminden geçti, ama program ve testler bir Mac'te çalıştırılmadı. FSEvents ile izleme, `osascript` bildirimi, macOS terminalindeki tuşlar ve macOS'un kendi bash 3.2 sürümünde tamamlama buna dahildir. Testler Linux'ta çalıştırıldı. Windows desteklenmez.
-- **Gerçek masaüstü bildirimi denenmedi.** `--notify` Linux'ta `notify-send`, macOS'ta `osascript` programını çağırır. Testler sahte bir `notify-send` ile yapıldı.
+- **macOS'ta denenenler:** Testler ve program macOS 27.3, Apple M4 üzerinde çalıştırıldı. FSEvents ile izleme, süreçlerin kapatılması, sözde terminalde tuşlar, Ctrl-Z ve arka plan, bash 3.2 ile tamamlama ve zsh tamamlamasının yüklenmesi denendi. Büyük küçük harf ayrımı yapan bir APFS diski, başka bir kullanıcının okunamayan dizinleri, fish ve hazır paketin kurulumu denenmedi. Windows desteklenmez.
+- **Masaüstü bildiriminin ekranda göründüğü doğrulanmadı.** `--notify` Linux'ta `notify-send`, macOS'ta `osascript` programını çağırır. Testler sahte bir programla yapıldı. macOS'ta gerçek `osascript` da çağrıldı, ama bildirimin görünüp görünmediğine bakılmadı.
 - **Gerçek bir ağ diski denenmedi.** `--poll` yerel diskte, sistem bildirimleri kapalıyken denendi. Zamanı yalnızca saniye olarak tutan bir dosya sisteminde, aynı saniyede ve aynı boyutta yapılan ikinci değişiklik görülmeyebilir.
 - Yoklama her seferinde bütün ağacı gezer. Büyük ağaçlarda aralığı artırmanız gerekebilir.
 - Ayar dosyası çalışırken değişirse kurallar yenilenmez, programı yeniden başlatmanız gerekir. `run` ile kural seçenekleri komut satırından değiştirilemez.
@@ -261,7 +273,7 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 - `--reload-signal` komut sinyali karşılamaya hazır olmadan giderse komutu kapatabilir. Sonraki değişiklik onu yeniden başlatır.
 - Fish tamamlaması izlenen komuttan sonra da ripple-watch seçeneklerini önerir. Kural adları tamamlanmaz.
 - JSON dosyası kendiliğinden küçülmez veya döndürülmez.
-- Döngü koruması zamanlamaya bakan bir tahmindir. Süresi çok değişen komutların döngüsü geç fark edilebilir veya hiç fark edilmeyebilir. Her çalışmayı aynı anda bölen başka bir program da döngü sayılabilir.
+- Döngü koruması zamanlamaya bakan bir tahmindir. Süresi çok değişen komutların döngüsü geç fark edilebilir veya hiç fark edilmeyebilir. Çok yüklü bir bilgisayarda kısa komutlarda da bu olabilir. Her çalışmayı aynı anda bölen başka bir program da döngü sayılabilir.
 - `--exts` kullanılırken izlenen dizinin dışına taşınan bir dizin çalışma başlatmaz.
 - `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
 - `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
@@ -269,7 +281,7 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 - Komut klavyeden girdi alamaz, stdin boştur. Terminalde bastığınız tuşları ripple-watch okur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.
 - İzlenen dizin ya da üst dizinlerinden biri silinir, taşınır veya yenisiyle değiştirilirse program en geç yaklaşık bir saniyede hata verip çıkar. `--wait-for-removed` ile bekler, ancak program başlarken dizin yine de var olmalıdır.
-- Kapanırken yazılan dosyanın bildirimi yeni çalışmadan 2 saniyeden de geç gelirse ya da dosya sistemi değişme zamanını yalnızca saniye olarak tutuyorsa fazladan bir çalışma başlayabilir. Bu tekrarlanırsa döngü koruması yavaşlatır. Geç bildirim yalnızca Linux'ta, bildirimleri bilerek geciktiren bir test kaynağıyla denendi, gerçek FSEvents ile denenmedi.
+- Kapanırken yazılan dosyanın bildirimi yeni çalışmadan 2 saniyeden de geç gelirse ya da dosya sistemi değişme zamanını yalnızca saniye olarak tutuyorsa fazladan bir çalışma başlayabilir. Bu tekrarlanırsa döngü koruması yavaşlatır. Kapanırken yazma gerçek FSEvents ile denendi ve fazladan çalışma başlamadı. 2 saniyeyi aşan gecikme ise yalnızca bildirimleri bilerek geciktiren bir test kaynağıyla denendi.
 - Linux'ta izlenen dizinin üstündeki bir `.gitignore` veya genel git ayarı değişip bir dizin yok sayılmaktan çıkarsa, o dizin program yeniden başlatılınca izlenir. Sonradan okunabilir yapılan dizinler için de aynısı geçerlidir.
 - Linux'ta izlenen her dizin inotify sınırından yer kullanır. Çok büyük ağaçlarda `fs.inotify.max_user_watches` değerini artırmanız gerekebilir.
 - Ağ dosya sistemlerinde başka makinelerin yaptığı değişiklikler bildirilmeyebilir, bunun için `--poll` vardır. Yoklama kullanılmazken sunucunun saati gerideyse, çalışma başladıktan sonraki ilk 2 saniyedeki değişiklikler gözden kaçabilir.

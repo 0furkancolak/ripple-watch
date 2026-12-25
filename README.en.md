@@ -55,7 +55,8 @@ ripple-watch run docs         # only this one
 
 ## Limits
 
-- **Never run on a Mac so far.** The code passes clippy for `aarch64-apple-darwin`, all tests ran on Linux. Real desktop notifications and real network drives were not tried either. Windows is not supported.
+- **Tried on macOS 27.3, Apple M4:** the tests, watching with FSEvents, stopping processes, the keys in a pseudo terminal, completion in bash 3.2 and loading the completion in zsh. Not tried there: a case-sensitive APFS volume, unreadable directories of other users, fish and installing a finished package. Nobody has checked yet that a desktop notification really appears, and no real network drive was tried. Windows is not supported.
+- zsh, the default shell on macOS, takes `{name}` in `echo {name} > file` as a part of the redirection. Quotes help: `echo '{name}' > file`.
 - The command gets no input from the keyboard.
 - Processes that move to another process group, for example with `setsid`, cannot be stopped.
 - Finding loops is a guess based on timing. A command whose duration varies a lot may not be noticed.
