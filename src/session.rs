@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use notify::Event;
 
+use crate::change_kinds::{Judged, KindFilter};
 use crate::changed_paths::ChangedPaths;
 use crate::debounce::Debounce;
 use crate::loop_guard::{Cause, Certainty, LoopGuard, Slowdown};
@@ -75,6 +76,8 @@ pub struct Session<'a> {
     run_now: bool,
     /// Set while the next run waits for the commands of other rules.
     waits_for_turn: bool,
+    /// `None` if every kind of change counts.
+    kind_filter: Option<KindFilter>,
     /// What changed since the latest start.
     changed: ChangedPaths,
     runner: Runner<'a>,
@@ -114,7 +117,8 @@ impl<'a> Session<'a> {
         messages: Receiver<Message>,
         runner: Runner<'a>,
     ) -> Result<Self, Box<dyn Error>> {
-        let watcher = FileWatcher::start(&selection, new_backend()?)?;
+        let mut watcher = FileWatcher::start(&selection, new_backend()?)?;
+        let kind_filter = new_kind_filter(rule, &mut watcher);
         Ok(Self {
             rule,
             member,
@@ -129,6 +133,7 @@ impl<'a> Session<'a> {
             mode: Mode::Watching,
             run_now: false,
             waits_for_turn: false,
+            kind_filter,
             changed: ChangedPaths::default(),
             runner,
         })
@@ -256,6 +261,12 @@ impl<'a> Session<'a> {
             return Ok(Flow::Continue);
         }
         self.check_command();
+        self.judge_changes();
+        if self.kind_filter.is_some() && self.changed.is_empty() && !self.run_now {
+            self.loop_guard.forget_current_round();
+            self.forget_next_run();
+            return Ok(Flow::Continue);
+        }
         if self.rule.needs_changed_files() && !self.find_files() {
             report::info("there is no changed file to give to the command, waiting for a change");
             self.changed = ChangedPaths::default();
@@ -284,6 +295,24 @@ impl<'a> Session<'a> {
                 Ok(Flow::Continue)
             }
         }
+    }
+
+    /// Only settled changes can be judged, because a file may be gone for a moment while it is saved.
+    fn judge_changes(&mut self) {
+        let Some(filter) = &mut self.kind_filter else {
+            return;
+        };
+        let files = match filter.settle(|| self.watcher.files()) {
+            Judged::Files(files) => files,
+            Judged::Unknown(files) => {
+                self.changed.mark_incomplete();
+                files
+            }
+        };
+        if let Some(file) = files.first() {
+            report::info(&format!("changed {file:?}"));
+        }
+        files.into_iter().for_each(|file| self.changed.add(file));
     }
 
     /// The user may still ask for a real restart.
@@ -375,6 +404,7 @@ impl<'a> Session<'a> {
         // The old current directory may be a deleted one with the same name.
         std::env::set_current_dir(self.selection.base())?;
         self.watcher = FileWatcher::start(&self.selection, (self.new_backend)()?)?;
+        self.kind_filter = new_kind_filter(self.rule, &mut self.watcher);
         Ok(())
     }
 
@@ -392,13 +422,13 @@ impl<'a> Session<'a> {
         match self.command_start_before(&change, evidence) {
             Some(start) if self.paused_until.is_none() => self.record_disturbance(&change, start),
             // The run after the pause sees it anyway.
-            Some(_) if self.is_expected_during_pause(&change) => return,
+            Some(_) if self.is_expected_during_pause(&change) => return self.absorb(&change),
             _ => {
                 self.loop_guard.reset();
                 self.paused_until = None;
             }
         }
-        if !self.debounce.is_pending() {
+        if !self.debounce.is_pending() && self.kind_filter.is_none() {
             report_change(&change);
         }
         self.debounce.record(Instant::now());
@@ -416,15 +446,22 @@ impl<'a> Session<'a> {
     }
 
     /// Removes what the current run has seen already, or what does not count while it is busy.
-    fn keep_news(&self, change: Change, evidence: Evidence) -> Option<Change> {
+    fn keep_news(&mut self, change: Change, evidence: Evidence) -> Option<Change> {
         let drops_when_busy = self.rule.on_busy == OnBusy::Ignore;
         match change {
-            Change::Unknown if drops_when_busy && self.runner.is_busy() => None,
+            Change::Unknown if drops_when_busy && self.runner.is_busy() => {
+                self.kind_filter = new_kind_filter(self.rule, &mut self.watcher);
+                None
+            }
             Change::Unknown => Some(change),
             Change::Paths { mut reported, affected } => {
                 reported.retain(|path| {
-                    !self.runner.has_seen(path, evidence)
-                        && !(drops_when_busy && self.runner.was_busy_at_change_of(path, evidence))
+                    let is_news = !self.runner.has_seen(path, evidence)
+                        && !(drops_when_busy && self.runner.was_busy_at_change_of(path, evidence));
+                    if !is_news && let Some(filter) = &mut self.kind_filter {
+                        filter.absorb(path);
+                    }
+                    is_news
                 });
                 (!reported.is_empty()).then_some(Change::Paths { reported, affected })
             }
@@ -461,7 +498,21 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// The change starts no run, but the next one of the same file is judged by it.
+    fn absorb(&mut self, change: &Change) {
+        if let (Some(filter), Change::Paths { reported, .. }) = (&mut self.kind_filter, change) {
+            reported.iter().for_each(|path| filter.absorb(path));
+        }
+    }
+
     fn collect(&mut self, change: Change) {
+        if let Some(filter) = &mut self.kind_filter {
+            match change {
+                Change::Paths { affected, .. } => affected.into_iter().for_each(|path| filter.note(path)),
+                Change::Unknown => filter.note_unknown(),
+            }
+            return;
+        }
         match change {
             Change::Paths { affected, .. } => affected.into_iter().for_each(|path| self.changed.add(path)),
             Change::Unknown => self.changed.mark_incomplete(),
@@ -475,6 +526,7 @@ impl<'a> Session<'a> {
         if let Flow::Quit = self.discard_seen_changes()? {
             return Ok(Flow::Quit);
         }
+        self.judge_changes();
         let changed = std::mem::take(&mut self.changed);
         match reload_signal {
             Some(signal) => self.runner.reload(signal),
@@ -504,6 +556,10 @@ impl<'a> Session<'a> {
         }
         Ok(Flow::Continue)
     }
+}
+
+fn new_kind_filter(rule: &Rule, watcher: &mut FileWatcher) -> Option<KindFilter> {
+    (!rule.change_kinds.is_empty()).then(|| KindFilter::new(&rule.change_kinds, watcher.files()))
 }
 
 fn report_change(change: &Change) {

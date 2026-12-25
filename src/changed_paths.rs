@@ -46,6 +46,10 @@ impl ChangedPaths {
         self.is_truncated = true;
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty() && !self.is_truncated
+    }
+
     pub fn merge(&mut self, other: Self) {
         self.is_truncated |= other.is_truncated;
         other.paths.into_iter().for_each(|path| self.add(path));

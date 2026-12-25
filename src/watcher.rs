@@ -1,5 +1,6 @@
 //! Watches the requested paths and picks the events that matter.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -9,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use ignore::gitignore::Gitignore;
 use notify::{Event, EventHandler, EventKind, NullWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::ignore_rules::{self, IgnoreRules};
+use crate::ignore_rules::{self, IgnoreRules, Reason};
 use crate::rule::Rule;
 use crate::walk::Walk;
 
@@ -86,6 +87,13 @@ pub enum Change {
     },
     /// The operating system dropped events, so anything may have changed.
     Unknown,
+}
+
+/// Whether a path counts.
+pub enum Verdict {
+    Watched,
+    Ignored(Reason),
+    OtherExtension,
 }
 
 impl Selection {
@@ -186,6 +194,26 @@ impl FileWatcher {
         Ok((!reported.is_empty()).then_some(Change::Paths { reported, affected }))
     }
 
+    /// All files that count right now.
+    pub fn files(&mut self) -> BTreeSet<PathBuf> {
+        let states = take_snapshot(&mut self.roots, &self.extensions).states;
+        states.into_iter().filter(|(_, state)| *state != State::Directory).map(|(path, _)| path).collect()
+    }
+
+    /// `path` has to be a resolved one.
+    pub fn explain(&mut self, path: &Path) -> Verdict {
+        let mut answer = Verdict::Ignored(Reason::Outside);
+        for root in &mut self.roots {
+            match root.explain(path, &self.extensions) {
+                Verdict::Watched => return Verdict::Watched,
+                // Says nothing about the other roots.
+                Verdict::Ignored(Reason::Outside) => {}
+                verdict => answer = verdict,
+            }
+        }
+        answer
+    }
+
     fn files_affected_by(&mut self, path: &Path, kind: EventKind) -> Vec<PathBuf> {
         let extensions = &self.extensions;
         self.roots.iter_mut().flat_map(|root| root.files_affected_by(path, kind, extensions)).collect()
@@ -270,6 +298,19 @@ impl Root {
             snapshot.states.insert(entry.path, State::of(&entry.metadata));
         }
         snapshot.unreadable.extend(walk.into_unreadable());
+    }
+
+    fn explain(&mut self, path: &Path, extensions: &Extensions) -> Verdict {
+        let rules = match &mut self.target {
+            Target::File(file) if path == file => return Verdict::Watched,
+            Target::File(_) => return Verdict::Ignored(Reason::Outside),
+            Target::Tree(rules) => rules,
+        };
+        match rules.reason_against(path) {
+            Some(reason) => Verdict::Ignored(reason),
+            None if path.is_dir() || extensions.accept(path) => Verdict::Watched,
+            None => Verdict::OtherExtension,
+        }
     }
 
     fn is_in_place(&self) -> bool {

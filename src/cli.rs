@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config_file;
-use crate::rule::{self, CommandLine, DefaultIgnores, Options, Order, Placeholders, Plan, Rule};
+use crate::rule::{
+    self, ChangeKind, CommandLine, DefaultIgnores, Options, Order, Placeholders, Plan, Purpose, Rule,
+};
 use crate::signal::Signal;
 
 #[cfg(test)]
@@ -16,7 +18,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_V
 
 pub const USAGE: &str = "\
 Usage: ripple-watch [OPTIONS] [--] COMMAND [ARGS...]
-       ripple-watch run [--config PATH] [--summary] [NAME...]
+       ripple-watch run [--config PATH] [--summary | --list | --explain PATH] [NAME...]
 
 Reruns COMMAND when a watched file changes. `run` takes the rules called NAME, or
 all of them, from ripple-watch.toml or the file given with --config.
@@ -25,6 +27,7 @@ What to watch:
   -w, --watch PATH      File or directory to watch, repeatable (default: .)
   -i, --ignore PATTERN  Extra ignore pattern in .gitignore syntax, repeatable
       --exts LIST       Only react to files with these extensions, as in rs,toml
+      --events LIST     Only react to these: create, remove, change
       --no-default-ignores
                         Also react to temporary editor files and .DS_Store
       --wait-for-removed
@@ -56,6 +59,8 @@ After a run:
 
 Other:
       --clear           Clear the terminal before every run
+      --list            Show the watched files instead of running COMMAND
+      --explain PATH    Tell why a file is watched or not
       --summary         Sum the latest runs up before leaving
       --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
   -h, --help            Show this help
@@ -68,7 +73,7 @@ and the result in RIPPLE_WATCH_EXIT_CODE and RIPPLE_WATCH_DURATION_MS.
 In a terminal, press Enter to run COMMAND again or h for the other keys.";
 
 /// Long options whose value may also be attached with `=`.
-const VALUE_OPTIONS: [&str; 13] = [
+const VALUE_OPTIONS: [&str; 15] = [
     "--watch",
     "--ignore",
     "--exts",
@@ -82,7 +87,12 @@ const VALUE_OPTIONS: [&str; 13] = [
     "--on-success",
     "--on-failure",
     "--poll",
+    "--events",
+    "--explain",
 ];
+
+/// Work with `run` as well.
+const SHARED_OPTIONS: [&str; 3] = ["--summary", "--list", "--explain"];
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -119,7 +129,9 @@ fn parse_run(mut arguments: impl Iterator<Item = OsString>) -> Result<Request, S
         match argument.to_str() {
             Some("-h" | "--help") => return Ok(Request::Help),
             Some("--config") => selected.config = value_of("--config", &mut values)?.into(),
-            Some(option) if apply_shared_option(&mut selected.options, option) => {}
+            Some(option) if is_shared(option) => {
+                apply_shared_option(&mut selected.options, option, &mut values)?
+            }
             Some(option) if option.starts_with('-') => {
                 return Err(format!(
                     "{} does not work with run, rules take their options from the file",
@@ -137,14 +149,23 @@ fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request,
     let mut rule = Rule::default();
     let mut options = Options::default();
     rule.command.program = loop {
-        let argument = arguments.next().ok_or("no command given")?;
+        let Some(argument) = arguments.next() else {
+            if options.purpose == Purpose::Watch {
+                return Err("no command given".into());
+            }
+            return Ok(Request::Watch(Plan {
+                rules: vec![rule.with_default_path()],
+                order: Order::default(),
+                options,
+            }));
+        };
         let (argument, attached_value) = split_attached_value(argument);
         let mut values = attached_value.into_iter().chain(arguments.by_ref());
         match argument.to_str() {
             Some("-h" | "--help") => return Ok(Request::Help),
             Some("-V" | "--version") => return Ok(Request::Version),
             Some("--") => break values.next().ok_or("no command given")?,
-            Some(option) if apply_shared_option(&mut options, option) => {}
+            Some(option) if is_shared(option) => apply_shared_option(&mut options, option, &mut values)?,
             Some(option) if option.starts_with('-') => apply_option(&mut rule, option, &mut values)?,
             _ => break argument,
         }
@@ -153,13 +174,22 @@ fn parse_watch(mut arguments: impl Iterator<Item = OsString>) -> Result<Request,
     Ok(Request::Watch(Plan { rules: vec![rule.finish()?], order: Order::default(), options }))
 }
 
-/// Returns false if the option belongs to a rule or does not exist.
-fn apply_shared_option(options: &mut Options, option: &str) -> bool {
+fn is_shared(option: &str) -> bool {
+    SHARED_OPTIONS.contains(&option)
+}
+
+fn apply_shared_option(
+    options: &mut Options,
+    option: &str,
+    values: &mut impl Iterator<Item = OsString>,
+) -> Result<(), String> {
     match option {
         "--summary" => options.summary = true,
-        _ => return false,
+        "--list" => options.purpose = Purpose::List,
+        "--explain" => options.purpose = Purpose::Explain(value_of(option, values)?.into()),
+        _ => return Err(format!("unknown option {}", name_of(option))),
     }
-    true
+    Ok(())
 }
 
 /// Reads one option, taking its value from `values` if it has one.
@@ -172,6 +202,7 @@ fn apply_option(
         "-w" | "--watch" => rule.paths.push(value_of(option, values)?.into()),
         "-i" | "--ignore" => rule.ignore_patterns.push(text_value_of(option, values)?),
         "--exts" => rule.extensions.extend(extensions_of(option, values)?),
+        "--events" => rule.change_kinds.extend(change_kinds_of(option, values)?),
         "--no-default-ignores" => rule.default_ignores = DefaultIgnores::Disabled,
         "--wait-for-removed" => rule.wait_for_removed = true,
         "--on-busy" => rule.on_busy = parsed_value_of(option, values, rule::parse_on_busy)?,
@@ -247,4 +278,11 @@ fn parse_number(text: &str) -> Result<u64, String> {
 
 fn extensions_of(option: &str, values: &mut impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
     parsed_value_of(option, values, |list| list.split(',').map(rule::parse_extension).collect())
+}
+
+fn change_kinds_of(
+    option: &str,
+    values: &mut impl Iterator<Item = OsString>,
+) -> Result<Vec<ChangeKind>, String> {
+    parsed_value_of(option, values, |list| list.split(',').map(rule::parse_change_kind).collect())
 }

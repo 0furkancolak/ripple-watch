@@ -143,6 +143,13 @@ impl Fixture {
         Watch { program, output }
     }
 
+    /// For calls that end by themselves. Returns stdout and the exit code.
+    pub fn output_of(&self, arguments: &[&str]) -> (String, Option<i32>) {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_ripple-watch"));
+        let output = program.args(arguments).current_dir(self.watched.path()).output().unwrap();
+        (String::from_utf8(output.stdout).unwrap(), output.status.code())
+    }
+
     pub fn watch_and_log_runs(&self, options: &[&str]) -> Watch {
         self.watch(options, &["sh", "-c", &self.script("echo run >> $LOG")])
     }

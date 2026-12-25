@@ -1,9 +1,11 @@
+mod change_kinds;
 mod changed_paths;
 mod cli;
 mod config_file;
 mod debounce;
 mod history;
 mod ignore_rules;
+mod inspection;
 mod keyboard;
 mod label;
 mod loop_guard;
@@ -31,14 +33,14 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use cli::{Request, Selected};
-use rule::Plan;
+use rule::{Plan, Purpose};
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
     match cli::parse(std::env::args_os().skip(1)) {
-        Ok(Request::Watch(plan)) => exit_code_of(supervisor::run(&plan)),
+        Ok(Request::Watch(plan)) => exit_code_of(serve(&plan)),
         Ok(Request::Run(selected)) => run_from_file(selected),
         Ok(Request::Help) => print_and_succeed(cli::USAGE),
         Ok(Request::Version) => print_and_succeed(cli::VERSION),
@@ -50,14 +52,27 @@ fn main() -> ExitCode {
 }
 
 fn run_from_file(selected: Selected) -> ExitCode {
-    let plan = match config_file::load(&selected.config, &selected.names) {
+    let invoked_from = std::env::current_dir();
+    let mut plan = match config_file::load(&selected.config, &selected.names) {
         Ok(plan) => Plan { options: selected.options, ..plan },
         Err(error) => {
             report::error(&error);
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    exit_code_of(enter_directory_of(&selected.config).and_then(|()| supervisor::run(&plan)))
+    // The paths in the file are relative to it, those on the command line are not.
+    if let (Purpose::Explain(path), Ok(directory)) = (&mut plan.options.purpose, invoked_from) {
+        *path = directory.join(&path);
+    }
+    exit_code_of(enter_directory_of(&selected.config).and_then(|()| serve(&plan)))
+}
+
+fn serve(plan: &Plan) -> Result<u8, Box<dyn Error>> {
+    match &plan.options.purpose {
+        Purpose::Watch => supervisor::run(plan),
+        Purpose::List => inspection::list(plan),
+        Purpose::Explain(path) => inspection::explain(plan, path),
+    }
 }
 
 /// Paths in the file and the commands are relative to it.

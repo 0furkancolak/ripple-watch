@@ -40,6 +40,8 @@ struct RuleContent {
     ignore: Vec<String>,
     #[serde(default)]
     exts: Vec<String>,
+    #[serde(default)]
+    events: Vec<String>,
     #[serde(default = "enabled")]
     default_ignores: bool,
     #[serde(default)]
@@ -162,6 +164,10 @@ impl RuleContent {
             paths: self.watch,
             ignore_patterns: self.ignore,
             extensions: read("exts", self.exts.iter().map(|text| rule::parse_extension(text)).collect())?,
+            change_kinds: read(
+                "events",
+                self.events.iter().map(|text| rule::parse_change_kind(text)).collect(),
+            )?,
             wait_for_removed: self.wait_for_removed,
             postpone: self.postpone,
             clear: self.clear,

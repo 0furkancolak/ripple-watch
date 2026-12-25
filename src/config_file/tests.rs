@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::rule::OnBusy;
+use crate::rule::{ChangeKind, OnBusy};
 
 #[test]
 fn every_key_reaches_the_rule() {
@@ -13,6 +13,7 @@ fn every_key_reaches_the_rule() {
         watch = ["src", "Cargo.toml"]
         ignore = ["*.log"]
         exts = [".rs", "toml"]
+        events = ["create", "change"]
         default-ignores = false
         wait-for-removed = true
         poll = 1000
@@ -37,6 +38,7 @@ fn every_key_reaches_the_rule() {
         paths: vec!["src".into(), "Cargo.toml".into()],
         ignore_patterns: vec!["*.log".into()],
         extensions: vec!["rs".into(), "toml".into()],
+        change_kinds: vec![ChangeKind::Create, ChangeKind::Change],
         default_ignores: DefaultIgnores::Disabled,
         wait_for_removed: true,
         poll: Some(Duration::from_secs(1)),

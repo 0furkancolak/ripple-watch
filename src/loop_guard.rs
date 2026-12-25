@@ -81,6 +81,11 @@ impl LoopGuard {
         }
     }
 
+    /// Call when the changes since the start do not lead to another run.
+    pub fn forget_current_round(&mut self) {
+        self.current = Round::default();
+    }
+
     /// Call when the command is certainly not the reason for the next run.
     pub fn reset(&mut self) {
         *self = Self::default();

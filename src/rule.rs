@@ -24,9 +24,28 @@ pub struct Plan {
     pub options: Options,
 }
 
+#[derive(Debug, Default, PartialEq)]
+pub enum Purpose {
+    #[default]
+    Watch,
+    /// Show the watched files.
+    List,
+    /// Tell why a path counts or not.
+    Explain(PathBuf),
+}
+
+/// What happened to a file between two runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChangeKind {
+    Create,
+    Remove,
+    Change,
+}
+
 /// Applies to all rules and is always given on the command line.
 #[derive(Debug, Default, PartialEq)]
 pub struct Options {
+    pub purpose: Purpose,
     pub summary: bool,
 }
 
@@ -47,6 +66,8 @@ pub struct Rule {
     pub ignore_patterns: Vec<String>,
     /// Without the leading dot. Empty means that every file counts.
     pub extensions: Vec<String>,
+    /// Empty means that every kind counts.
+    pub change_kinds: Vec<ChangeKind>,
     pub wait_for_removed: bool,
     /// Look at the files this often instead of relying on the system.
     pub poll: Option<Duration>,
@@ -104,6 +125,7 @@ impl Default for Rule {
             default_ignores: DefaultIgnores::Enabled,
             ignore_patterns: Vec::new(),
             extensions: Vec::new(),
+            change_kinds: Vec::new(),
             wait_for_removed: false,
             poll: None,
             on_busy: OnBusy::Restart,
@@ -143,7 +165,7 @@ impl Rule {
     }
 
     /// Completes and checks what cannot be judged option by option.
-    pub fn finish(mut self) -> Result<Self, String> {
+    pub fn finish(self) -> Result<Self, String> {
         if self.command.program.is_empty() {
             return Err("the command is empty".into());
         }
@@ -158,10 +180,14 @@ impl Rule {
         if self.placeholders == Placeholders::Enabled {
             placeholders::check(&self.command)?;
         }
+        Ok(self.with_default_path())
+    }
+
+    pub fn with_default_path(mut self) -> Self {
         if self.paths.is_empty() {
             self.paths.push(PathBuf::from("."));
         }
-        Ok(self)
+        self
     }
 }
 
@@ -185,6 +211,15 @@ pub fn parse_on_busy(text: &str) -> Result<OnBusy, String> {
         "queue" => Ok(OnBusy::Queue),
         "ignore" => Ok(OnBusy::Ignore),
         other => Err(format!("{other:?} is not one of restart, queue, ignore")),
+    }
+}
+
+pub fn parse_change_kind(text: &str) -> Result<ChangeKind, String> {
+    match text {
+        "create" => Ok(ChangeKind::Create),
+        "remove" => Ok(ChangeKind::Remove),
+        "change" => Ok(ChangeKind::Change),
+        other => Err(format!("{other:?} is not one of create, remove, change")),
     }
 }
 

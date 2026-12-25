@@ -47,6 +47,22 @@ pub struct IgnoreRules {
     files: HashMap<PathBuf, LoadedFile>,
 }
 
+/// Why a path does not count.
+pub enum Reason {
+    /// Not below the watched directory.
+    Outside,
+    GitDirectory(PathBuf),
+    Pattern {
+        /// The ignored path itself, or the ignored directory around it.
+        path: PathBuf,
+        pattern: String,
+        /// `None` for default patterns and those given by the user.
+        file: Option<PathBuf>,
+    },
+}
+
+type PatternWithFile = (String, Option<PathBuf>);
+
 struct LoadedFile {
     version: Option<FileVersion>,
     rules: Gitignore,
@@ -74,48 +90,59 @@ impl IgnoreRules {
         Self { watched, top, extra, global_file: gitignore::gitconfig_excludes_path(), files: HashMap::new() }
     }
 
-    /// Like git, an ignored directory hides everything below it, so each level is checked in turn.
     pub fn is_ignored(&mut self, path: &Path) -> bool {
+        self.reason_against(path).is_some()
+    }
+
+    /// Like git, an ignored directory hides everything below it, so each level is checked in turn.
+    pub fn reason_against(&mut self, path: &Path) -> Option<Reason> {
         let Ok(below_watched) = path.strip_prefix(&self.watched) else {
-            return true;
+            return Some(Reason::Outside);
         };
         let mut current = self.watched.clone();
         let mut components = below_watched.components().peekable();
         while let Some(component) = components.next() {
             current.push(component);
-            let is_ignored = component.as_os_str() == GIT_DIRECTORY
-                || match components.peek() {
-                    Some(_) => self.matches(&current, PathKind::Directory),
-                    None => self.matches_changed_path(&current),
-                };
-            if is_ignored {
-                return true;
+            if component.as_os_str() == GIT_DIRECTORY {
+                return Some(Reason::GitDirectory(current));
+            }
+            let pattern = match components.peek() {
+                Some(_) => self.pattern_against(&current, PathKind::Directory),
+                None => self.pattern_against_changed_path(&current),
+            };
+            if let Some((pattern, file)) = pattern {
+                return Some(Reason::Pattern { path: current, pattern, file });
             }
         }
-        false
+        None
     }
 
-    fn matches_changed_path(&mut self, path: &Path) -> bool {
+    fn pattern_against_changed_path(&mut self, path: &Path) -> Option<PatternWithFile> {
         match path.symlink_metadata() {
-            Ok(metadata) if metadata.is_dir() => self.matches(path, PathKind::Directory),
-            Ok(_) => self.matches(path, PathKind::Other),
+            Ok(metadata) if metadata.is_dir() => self.pattern_against(path, PathKind::Directory),
+            Ok(_) => self.pattern_against(path, PathKind::Other),
             // A deleted path may have been either, and `target/` must still cover a deleted target.
-            Err(_) => self.matches(path, PathKind::Directory) || self.matches(path, PathKind::Other),
+            Err(_) => self
+                .pattern_against(path, PathKind::Directory)
+                .or_else(|| self.pattern_against(path, PathKind::Other)),
         }
     }
 
-    fn matches(&mut self, path: &Path, kind: PathKind) -> bool {
+    fn pattern_against(&mut self, path: &Path, kind: PathKind) -> Option<PatternWithFile> {
         let is_directory = kind == PathKind::Directory;
-        if let Some(verdict) = verdict(&self.extra, path, is_directory) {
-            return verdict;
+        match self.extra.matched(path, is_directory) {
+            Match::None => {}
+            Match::Ignore(glob) => return Some((glob.original().to_string(), None)),
+            Match::Whitelist(_) => return None,
         }
         for (rule_file, base) in self.rule_files_for(path) {
-            let rules = self.load(&rule_file, &base);
-            if let Some(verdict) = verdict(rules, path, is_directory) {
-                return verdict;
+            match self.load(&rule_file, &base).matched(path, is_directory) {
+                Match::None => {}
+                Match::Ignore(glob) => return Some((glob.original().to_string(), Some(rule_file))),
+                Match::Whitelist(_) => return None,
             }
         }
-        false
+        None
     }
 
     /// Rule files that apply to `path` with the directory their patterns are relative to,
@@ -152,14 +179,6 @@ pub fn compile_patterns(patterns: &[String], base: &Path) -> Result<Gitignore, i
         builder.add_line(None, pattern)?;
     }
     builder.build()
-}
-
-fn verdict(rules: &Gitignore, path: &Path, is_directory: bool) -> Option<bool> {
-    match rules.matched(path, is_directory) {
-        Match::None => None,
-        Match::Ignore(_) => Some(true),
-        Match::Whitelist(_) => Some(false),
-    }
 }
 
 fn file_version(path: &Path) -> Option<FileVersion> {
