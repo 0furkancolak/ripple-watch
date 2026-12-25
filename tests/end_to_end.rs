@@ -249,12 +249,27 @@ fn unreadable_directories_do_not_prevent_the_start() {
     fixture.write("a.txt", "");
     fixture.wait_for_runs(2);
     let output = watch.output();
-    // The superuser may read everything and gets no warning.
-    let is_restricted = fs::read_dir(fixture.path("private")).is_err();
+    // The superuser may read everything and gets no warning. FSEvents covers unreadable directories
+    // too, which the test below proves, so a warning would be wrong on macOS.
+    let is_restricted = cfg!(target_os = "linux") && fs::read_dir(fixture.path("private")).is_err();
     assert_eq!(output.contains("not watching") && output.contains("private"), is_restricted, "{output}");
     assert!(!output.contains("ignored"), "{output}");
 
     fixture.set_mode("ignored", 0o755);
+    fixture.set_mode("private", 0o755);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn changes_in_an_unreadable_directory_are_noticed() {
+    let fixture = Fixture::new();
+    fixture.write("private/a", "");
+    fixture.set_mode("private", 0o300);
+    let _watch = fixture.watch_and_log_runs(&[]);
+    fixture.wait_for_runs(1);
+
+    fs::write(fixture.path("private/a"), "new").unwrap();
+    fixture.wait_for_runs(2);
     fixture.set_mode("private", 0o755);
 }
 
