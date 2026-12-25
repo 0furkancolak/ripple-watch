@@ -33,12 +33,20 @@ make_app() {
     cp "$binary" "$contents/MacOS/$name"
 }
 
+# Messages about a crash name source files. They would show the home directory of whoever builds.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo"
 cargo build --release --locked ${features[@]+"${features[@]}"}
 binary="${CARGO_TARGET_DIR:-target}/release/$name"
+if grep -aqF "$cargo_home/" "$binary"; then
+    echo "error: the program contains the path $cargo_home" >&2
+    exit 1
+fi
 
 rm -rf "dist/$folder"
-mkdir -p "dist/$folder"
-cp "$binary" LICENSE THIRD_PARTY_LICENSES.txt README.md README.en.md CHANGELOG.md "dist/$folder/"
+mkdir -p "dist/$folder/assets/logo"
+cp "$binary" LICENSE THIRD_PARTY_LICENSES.txt README.md README.en.md CHANGELOG.md SECURITY.md "dist/$folder/"
+cp assets/logo/logo.svg "dist/$folder/assets/logo/"
 
 if [ "$(uname)" = Darwin ]; then
     sign "dist/$folder/$name"
