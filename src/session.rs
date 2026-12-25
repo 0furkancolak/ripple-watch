@@ -124,7 +124,7 @@ impl<'a> Session<'a> {
     }
 
     fn watch(&mut self) -> Result<(), Box<dyn Error>> {
-        if self.rule.postpone {
+        if self.rule.waits_for_first_change() {
             report::info("waiting for a change");
         } else {
             self.run_now = true;
@@ -202,6 +202,12 @@ impl<'a> Session<'a> {
         if self.missing_directory.is_some() && !self.run_now {
             return Ok(Flow::Continue);
         }
+        if self.rule.needs_changed_files() && !self.find_files() {
+            report::info("there is no changed file to give to the command, waiting for a change");
+            self.changed = ChangedPaths::default();
+            self.forget_next_run();
+            return Ok(Flow::Continue);
+        }
         let unprocessed = self.runner.stop();
         self.changed.merge(unprocessed);
         self.waits_for_turn = !self.member.try_take_turn();
@@ -222,6 +228,26 @@ impl<'a> Session<'a> {
                 Ok(Flow::Continue)
             }
         }
+    }
+
+    /// Makes sure that there is a file for the next run. The user may repeat the latest one.
+    fn find_files(&mut self) -> bool {
+        let has_files = |changed: &ChangedPaths| !changed.existing_files().is_empty();
+        if has_files(&self.changed) {
+            return true;
+        }
+        if self.run_now && has_files(self.runner.latest()) {
+            self.changed.merge(self.runner.latest().clone());
+            return true;
+        }
+        false
+    }
+
+    fn forget_next_run(&mut self) {
+        self.debounce.clear();
+        self.paused_until = None;
+        self.run_now = false;
+        self.waits_for_turn = false;
     }
 
     fn pause(&mut self, slowdown: &Slowdown) {
@@ -376,9 +402,7 @@ impl<'a> Session<'a> {
     }
 
     fn start_run(&mut self) -> Result<Flow, Box<dyn Error>> {
-        self.debounce.clear();
-        self.paused_until = None;
-        self.run_now = false;
+        self.forget_next_run();
         self.runner.prepare_start();
         if let Flow::Quit = self.discard_seen_changes()? {
             return Ok(Flow::Quit);

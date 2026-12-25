@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::ignore_rules::DEFAULT_PATTERNS;
+use crate::placeholders;
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
 const DEFAULT_GRACE: Duration = Duration::from_secs(5);
@@ -40,6 +41,7 @@ pub struct Rule {
     pub debounce: Duration,
     pub grace: Duration,
     pub clear: bool,
+    pub placeholders: Placeholders,
     pub command: CommandLine,
 }
 
@@ -52,6 +54,13 @@ pub struct CommandLine {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DefaultIgnores {
     Enabled,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Placeholders {
+    Enabled,
+    /// Arguments such as `{path}` reach the command as they are.
     Disabled,
 }
 
@@ -77,6 +86,7 @@ impl Default for Rule {
             debounce: DEFAULT_DEBOUNCE,
             grace: DEFAULT_GRACE,
             clear: false,
+            placeholders: Placeholders::Enabled,
             command: CommandLine::default(),
         }
     }
@@ -92,10 +102,21 @@ impl Rule {
         defaults.iter().map(|pattern| pattern.to_string()).chain(self.ignore_patterns.clone()).collect()
     }
 
+    pub fn needs_changed_files(&self) -> bool {
+        self.placeholders == Placeholders::Enabled && placeholders::are_used_in(&self.command)
+    }
+
+    pub fn waits_for_first_change(&self) -> bool {
+        self.postpone || self.needs_changed_files()
+    }
+
     /// Completes and checks what cannot be judged option by option.
     pub fn finish(mut self) -> Result<Self, String> {
         if self.command.program.is_empty() {
             return Err("the command is empty".into());
+        }
+        if self.placeholders == Placeholders::Enabled {
+            placeholders::check(&self.command)?;
         }
         if self.paths.is_empty() {
             self.paths.push(PathBuf::from("."));

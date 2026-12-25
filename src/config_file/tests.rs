@@ -20,6 +20,7 @@ fn every_key_reaches_the_rule() {
         debounce = 20
         grace = 30
         clear = true
+        placeholders = false
         command = ["cargo", "build"]
         "#,
     )
@@ -36,6 +37,7 @@ fn every_key_reaches_the_rule() {
         debounce: Duration::from_millis(20),
         grace: Duration::from_millis(30),
         clear: true,
+        placeholders: Placeholders::Disabled,
         command: CommandLine { program: "cargo".into(), arguments: vec!["build".into()] },
     };
     assert_eq!(plan, Plan { rules: vec![expected], order: Order::Sequential });

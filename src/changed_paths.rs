@@ -18,7 +18,7 @@ const MAX_BYTES: usize = 32 * 1024;
 /// A variable to set, or to remove if the value is `None`.
 pub type Variable = (&'static str, Option<OsString>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ChangedPaths {
     paths: BTreeSet<PathBuf>,
     /// Including one line break per path.
@@ -49,6 +49,11 @@ impl ChangedPaths {
     pub fn merge(&mut self, other: Self) {
         self.is_truncated |= other.is_truncated;
         other.paths.into_iter().for_each(|path| self.add(path));
+    }
+
+    /// Deleted files are of no use to a command that is given files.
+    pub fn existing_files(&self) -> Vec<PathBuf> {
+        self.paths.iter().filter(|path| path.is_file()).cloned().collect()
     }
 
     /// Always covers both variables, so that values of an outer ripple-watch never leak through.

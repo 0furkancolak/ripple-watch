@@ -22,7 +22,7 @@ pub struct Member<'a> {
 
 impl Shared {
     pub fn new(plan: &Plan) -> Self {
-        let first_states = plan.rules.iter().map(|rule| match rule.postpone {
+        let first_states = plan.rules.iter().map(|rule| match rule.waits_for_first_change() {
             true => TurnState::Idle,
             false => TurnState::Waiting,
         });

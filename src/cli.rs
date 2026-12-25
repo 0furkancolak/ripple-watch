@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config_file;
-use crate::rule::{self, DefaultIgnores, Order, Plan, Rule};
+use crate::rule::{self, DefaultIgnores, Order, Placeholders, Plan, Rule};
 
 #[cfg(test)]
 mod tests;
@@ -40,9 +40,11 @@ When to run:
 
 Other:
       --clear           Clear the terminal before every run
+      --no-placeholders Pass {path}, {dir} and {name} to COMMAND as they are
   -h, --help            Show this help
   -V, --version         Show the version
 
+{path}, {dir} and {name} in ARGS stand for the changed files, with one argument each.
 COMMAND finds the changed paths in RIPPLE_WATCH_CHANGED_PATHS, one per line.
 RIPPLE_WATCH_TRUNCATED is set to 1 if the list is incomplete.
 In a terminal, press Enter to run COMMAND again.";
@@ -131,6 +133,7 @@ fn apply_option(
         "--postpone" => rule.postpone = true,
         "--debounce" => rule.debounce = parsed_value_of(option, values, parse_duration)?,
         "--grace" => rule.grace = parsed_value_of(option, values, parse_duration)?,
+        "--no-placeholders" => rule.placeholders = Placeholders::Disabled,
         "--clear" => rule.clear = true,
         _ => return Err(format!("unknown option {}", name_of(option))),
     }

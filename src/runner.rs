@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::changed_paths::ChangedPaths;
 use crate::output::{Capture, Style};
+use crate::placeholders;
 use crate::process::{Run, StopOutcome};
 use crate::report;
 use crate::rule::Rule;
@@ -28,6 +29,8 @@ pub struct Runner<'a> {
     is_busy: bool,
     /// Changes given to a run that has not finished on its own yet.
     unprocessed: ChangedPaths,
+    /// Changes given to the latest run.
+    latest: ChangedPaths,
     run: Option<Run>,
     capture: Capture,
 }
@@ -44,6 +47,7 @@ impl<'a> Runner<'a> {
             busy_until: None,
             is_busy: false,
             unprocessed: ChangedPaths::default(),
+            latest: ChangedPaths::default(),
             run: None,
             capture: Capture::default(),
         }
@@ -66,6 +70,10 @@ impl<'a> Runner<'a> {
         self.is_busy || changed_before(path, self.busy_until)
     }
 
+    pub fn latest(&self) -> &ChangedPaths {
+        &self.latest
+    }
+
     /// Everything that changed before this call counts as seen by the next run.
     pub fn prepare_start(&mut self) {
         self.start_mark = StartMark::place(self.late_event_window);
@@ -86,12 +94,20 @@ impl<'a> Runner<'a> {
             // The next change may bring the program back, for example a script or a build result.
             Err(error) => report::error(&format!("cannot start {program:?}: {error}; waiting for a change")),
         }
+        self.latest = changed.clone();
         self.unprocessed = changed;
     }
 
     fn start_process(&mut self, changed: &ChangedPaths) -> io::Result<()> {
         let (sinks, capture) = self.style.open()?;
-        self.run = Some(Run::start(&self.rule.command, &changed.to_environment(), sinks)?);
+        let environment = changed.to_environment();
+        let run = if self.rule.needs_changed_files() {
+            let command = placeholders::fill(&self.rule.command, &changed.existing_files());
+            Run::start(&command, &environment, sinks)?
+        } else {
+            Run::start(&self.rule.command, &environment, sinks)?
+        };
+        self.run = Some(run);
         self.capture = capture;
         Ok(())
     }

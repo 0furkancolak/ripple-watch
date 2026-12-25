@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::rule::{self, CommandLine, DefaultIgnores, Order, Plan, Rule};
+use crate::rule::{self, CommandLine, DefaultIgnores, Order, Placeholders, Plan, Rule};
 
 #[cfg(test)]
 mod tests;
@@ -50,6 +50,8 @@ struct RuleContent {
     grace: Option<u64>,
     #[serde(default)]
     clear: bool,
+    #[serde(default = "enabled")]
+    placeholders: bool,
 }
 
 #[derive(Deserialize)]
@@ -157,6 +159,9 @@ impl RuleContent {
         };
         if !self.default_ignores {
             rule.default_ignores = DefaultIgnores::Disabled;
+        }
+        if !self.placeholders {
+            rule.placeholders = Placeholders::Disabled;
         }
         if let Some(on_busy) = self.on_busy {
             rule.on_busy = read("on-busy", rule::parse_on_busy(&on_busy))?;

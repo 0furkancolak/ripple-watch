@@ -7,6 +7,7 @@ mod keyboard;
 mod label;
 mod loop_guard;
 mod output;
+mod placeholders;
 mod process;
 mod report;
 mod rule;
