@@ -41,6 +41,15 @@ impl Turns {
         is_free && is_first
     }
 
+    /// True if an earlier rule cannot start because of this one.
+    pub fn is_in_the_way(&self, index: usize) -> bool {
+        let Some(states) = &self.states else {
+            return false;
+        };
+        let states = states.lock().unwrap_or_else(PoisonError::into_inner);
+        states[index] == TurnState::Running && states[..index].contains(&TurnState::Waiting)
+    }
+
     pub fn update(&self, index: usize, state: TurnState) {
         if let Some(states) = &self.states {
             states.lock().unwrap_or_else(PoisonError::into_inner)[index] = state;

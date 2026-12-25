@@ -74,6 +74,8 @@ pub struct Session<'a> {
     paused_until: Option<Instant>,
     mode: Mode,
     run_now: bool,
+    /// Set after the command was stopped for the sake of an earlier rule.
+    is_interrupted: bool,
     /// Set while the next run waits for the commands of other rules.
     waits_for_turn: bool,
     /// `None` if every kind of change counts.
@@ -135,6 +137,7 @@ impl<'a> Session<'a> {
             paused_until: None,
             mode: Mode::Watching,
             run_now: false,
+            is_interrupted: false,
             waits_for_turn: false,
             kind_filter,
             changed: ChangedPaths::default(),
@@ -238,12 +241,24 @@ impl<'a> Session<'a> {
 
     /// Takes the step that is due, if any.
     fn advance(&mut self) -> Result<Flow, Box<dyn Error>> {
+        if self.rule.on_busy == OnBusy::Restart && self.member.is_in_the_way() {
+            self.make_way();
+        }
         let flow = match self.time_until_next_step() {
             Some(Duration::ZERO) => self.take_step()?,
             _ => Flow::Continue,
         };
         self.member.update_turn(self.turn_state());
         Ok(flow)
+    }
+
+    /// A command that never ends, such as a server, would block the earlier rules forever.
+    fn make_way(&mut self) {
+        report::info("an earlier rule has to run first");
+        let unprocessed = self.runner.stop();
+        self.changed.merge(unprocessed);
+        self.is_interrupted = true;
+        self.debounce.record(Instant::now());
     }
 
     fn turn_state(&self) -> TurnState {
@@ -265,7 +280,7 @@ impl<'a> Session<'a> {
         }
         self.check_command();
         self.judge_changes();
-        if self.kind_filter.is_some() && self.changed.is_empty() && !self.run_now {
+        if self.kind_filter.is_some() && self.changed.is_empty() && !self.run_now && !self.is_interrupted {
             self.loop_guard.forget_current_round();
             self.forget_next_run();
             return Ok(Flow::Continue);
@@ -340,6 +355,7 @@ impl<'a> Session<'a> {
         self.debounce.clear();
         self.paused_until = None;
         self.run_now = false;
+        self.is_interrupted = false;
         self.waits_for_turn = false;
     }
 

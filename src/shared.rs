@@ -57,6 +57,10 @@ impl Member<'_> {
         self.shared.turns.try_take(self.index)
     }
 
+    pub fn is_in_the_way(&self) -> bool {
+        self.shared.turns.is_in_the_way(self.index)
+    }
+
     pub fn update_turn(&self, state: TurnState) {
         self.shared.turns.update(self.index, state);
     }

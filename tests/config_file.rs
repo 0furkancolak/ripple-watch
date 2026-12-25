@@ -251,3 +251,63 @@ fn a_program_called_run_is_still_reachable() {
     let watch = fixture.watch(&["--postpone", "run"], &[]);
     watch.wait_for_output("waiting for a change");
 }
+
+#[test]
+fn a_command_that_never_ends_makes_way_for_an_earlier_rule() {
+    let fixture = Fixture::new();
+    fixture.write("src/a", "");
+    fixture.write("other/a", "");
+    let rules = |on_busy: &str| {
+        format!(
+            r#"
+            order = "sequential"
+            [[rule]]
+            name = "build"
+            watch = ["src"]
+            command = "echo build >> $LOG"
+            [[rule]]
+            name = "serve"
+            watch = ["other"]
+            on-busy = "{on_busy}"
+            command = "echo serve >> $LOG; exec sleep 60"
+            "#
+        )
+    };
+    fixture.write_config(&rules("restart"));
+    let watch = fixture.watch(&["run"], &[]);
+    fixture.wait_for_runs(2);
+    fixture.write("src/a", "new");
+    assert_eq!(fixture.wait_for_runs(4), ["build", "serve", "build", "serve"]);
+    fixture.assert_no_more_runs(4);
+    drop(watch);
+
+    fixture.clear_log();
+    fixture.write_config(&rules("queue"));
+    let _watch = fixture.watch(&["run"], &[]);
+    fixture.wait_for_runs(2);
+    fixture.write("src/a", "newer");
+    fixture.assert_no_more_runs(2);
+}
+
+#[test]
+fn a_later_rule_that_sets_an_earlier_one_off_is_slowed_down() {
+    let fixture = Fixture::new();
+    fixture.write("src/a", "");
+    fixture.write("other/a", "");
+    fixture.write_config(
+        r#"
+        order = "sequential"
+        [[rule]]
+        name = "build"
+        watch = ["src"]
+        command = "echo build >> $LOG"
+        [[rule]]
+        name = "serve"
+        watch = ["other"]
+        command = "date +%N > src/a; exec sleep 60"
+        "#,
+    );
+    let watch = fixture.watch(&["run"], &[]);
+    watch.wait_for_output("on every run");
+    assert!(fixture.runs().len() <= 10, "{:?}", fixture.runs());
+}
