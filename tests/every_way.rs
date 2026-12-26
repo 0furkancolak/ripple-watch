@@ -58,12 +58,16 @@ fn children_of_the_command_never_survive_it() {
     });
 }
 
+/// One start that takes unusually long hides the rhythm of a loop for up to six more runs. The shell of
+/// Git has such starts now and then.
+const MAX_RUNS_UNTIL_SLOWDOWN: usize = if cfg!(windows) { 16 } else { 10 };
+
 fn assert_loop_is_slowed_down(way: &str, start: Start) {
     let fixture = Fixture::new();
     fixture.write("state", "");
     let watch = start(&fixture, "echo run >> $LOG; date +%N > state");
     watch.wait_for_output("on every run");
-    assert!(fixture.runs().len() <= 10, "{way}: {} runs", fixture.runs().len());
+    assert!(fixture.runs().len() <= MAX_RUNS_UNTIL_SLOWDOWN, "{way}: {} runs", fixture.runs().len());
 }
 
 #[cfg(unix)]

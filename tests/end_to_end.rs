@@ -520,6 +520,9 @@ fn background_processes_do_not_make_the_command_busy() {
         let script = fixture.script("sleep 60 & echo run >> $LOG");
         let watch = fixture.watch(&["--on-busy", on_busy], &["sh", "-c", &script]);
         watch.wait_for_output("command ended");
+        // The time of a file lags behind the clock, by up to 16 ms on Windows. A change right after
+        // the end would look like one of the command.
+        thread::sleep(Duration::from_millis(50));
 
         fixture.write("a.txt", "");
         fixture.wait_for_runs(2);
