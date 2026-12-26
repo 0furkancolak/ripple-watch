@@ -8,27 +8,28 @@ Dosya değişince verdiğiniz komutu veya ayar dosyasındaki kuralları yeniden 
 
 ## Kurulum
 
-**Paketten:** Sürümler yayınlandığında paketleri [Releases](https://github.com/0furkancolak/ripple-watch/releases) sayfasından indirebilirsiniz. macOS (Apple Silicon) için `.zip`, Linux (x86_64, glibc 2.35 veya yenisi) için `.tar.gz` hazırlanır.
-
-macOS'ta:
+**macOS ve Linux**, [Homebrew](https://brew.sh) ile. Mac paketi Apple Silicon ve Intel işlemcide çalışır:
 
 ```sh
-unzip ripple-watch-0.1.0-aarch64-apple-darwin.zip
+brew install 0furkancolak/tap/ripple-watch
+```
+
+**Windows**, [Scoop](https://scoop.sh) ile:
+
+```powershell
+scoop bucket add 0furkancolak https://github.com/0furkancolak/scoop-bucket
+scoop install ripple-watch
+```
+
+**Paketten:** [Releases](https://github.com/0furkancolak/ripple-watch/releases) sayfasından sisteminize uygun arşivi ve `SHA256SUMS` dosyasını indirebilirsiniz. macOS (Apple Silicon ve Intel), Linux (x86_64, glibc 2.35 veya yenisi) ve Windows (x86_64) için paket vardır. Arşivi açtıktan sonra programı `PATH` içindeki bir dizine kopyalayabilirsiniz:
+
+```sh
 mkdir -p ~/.local/bin
-cp ripple-watch-0.1.0-aarch64-apple-darwin/ripple-watch ~/.local/bin/
+cp ripple-watch-*/ripple-watch ~/.local/bin/
 ripple-watch --version
 ```
 
-Linux'ta:
-
-```sh
-tar -xzf ripple-watch-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-mkdir -p ~/.local/bin
-cp ripple-watch-0.1.0-x86_64-unknown-linux-gnu/ripple-watch ~/.local/bin/
-ripple-watch --version
-```
-
-`~/.local/bin` dizininin `PATH` içinde olması gerekir. Paket Apple tarafından onaylanmamışsa macOS ilk açılışta programı engelleyebilir. İndirdiğiniz dosyaya güveniyorsanız engeli `xattr -d com.apple.quarantine ripple-watch` ile kaldırabilirsiniz (bir Mac'te denenmedi).
+Mac paketi imzalı ve Apple onaylıdır. Windows paketi imzasızdır, elle indirilirse Windows ilk açılışta uyarır.
 
 **Kaynaktan:** [Rust](https://rustup.rs) 1.91 veya yenisi gerekir. Repo dizininde:
 
@@ -45,7 +46,7 @@ ripple-watch -i '*.log' -i 'tmp/' -- sh -c 'make && ./app'
 ripple-watch --exts rs,toml --on-busy queue --clear cargo test
 ```
 
-Komut doğrudan çalıştırılır, araya kabuk girmez. `&&`, `|` veya `*` gerekiyorsa `sh -c '...'` kullanabilirsiniz.
+Komut doğrudan çalıştırılır, araya kabuk girmez. `&&`, `|` veya `*` gerekiyorsa `sh -c '...'`, Windows'ta `cmd /c "..."` kullanabilirsiniz.
 
 **Neyin izleneceği**
 
@@ -133,7 +134,7 @@ ripple-watch run --config baska/kurallar.toml
 ripple-watch check            # hiçbir şey çalıştırmadan yolları, kalıpları ve programları denetler
 ```
 
-- Liste olarak yazılan komut doğrudan, metin olarak yazılan `sh -c` ile çalışır. Kancalar için de aynısı geçerlidir.
+- Liste olarak yazılan komut doğrudan, metin olarak yazılan `sh -c` ile (Windows'ta `cmd /c` ile) çalışır. Kancalar için de aynısı geçerlidir.
 - Yollar ve komutlar ayar dosyasının dizinine göredir.
 - Anahtarlar uzun seçeneklerin adını taşır: `watch`, `ignore`, `exts`, `events`, `wait-for-removed`, `poll`, `on-busy`, `postpone`, `debounce`, `signal`, `grace`, `timeout`, `reload-signal`, `clear`, `on-success`, `on-failure`, `notify`, `quiet`. `--no-` ile başlayanların karşılığı `default-ignores = false` ve `placeholders = false` olur. Bilinmeyen anahtar hatadır.
 - `parallel` kipinde kurallar birbirini beklemez, her çıktı satırının başına kuralın adı yazılır. Adlar terminalde renklidir, `NO_COLOR` ile renk kapatılabilir.
@@ -221,11 +222,29 @@ ripple-watch completions fish > ~/.config/fish/completions/ripple-watch.fish
 ripple-watch completions zsh > DİZİN/_ripple-watch   # DİZİN, $fpath içinde olmalıdır
 ```
 
+### Windows
+
+Metin olarak yazılan komutları ve kancaları Windows'un kendi kabuğu `cmd` çalıştırır, bu yüzden söz dizimi farklıdır ve komut tek satıra sığmalıdır:
+
+```toml
+[[rule]]
+name = "docs"
+watch = ["docs"]
+command = 'make html && echo hazır'
+on-failure = 'echo kod: %RIPPLE_WATCH_EXIT_CODE%'
+```
+
+- **Değişen yollar kod sayılabilir.** `cmd`, `%RIPPLE_WATCH_CHANGED_PATHS%` değerini komutun metnine yazar. Adında `&` olan bir dosya böylece komut çalıştırabilir. Güvenli yol, dosyaları `{path}` ile argüman olarak vermek veya değişkeni programın içinden okumaktır, örneğin PowerShell'de `$env:RIPPLE_WATCH_CHANGED_PATHS`. `set RIPPLE_WATCH_CHANGED_PATHS` de değeri güvenle gösterir.
+- `npm` gibi `.cmd` veya `.bat` dosyaları uzantısız adıyla çalışır.
+- **Kapatma:** SIGTERM yerine süreç grubuna Ctrl+Break gider, `--grace` süresi dolunca kalan her şey kapatılır. Komutun başlattığı bütün süreçler bir iş nesnesinde (job object) durur, bu yüzden ripple-watch öldürülse bile geride süreç kalmaz.
+- `--signal` yalnızca `TERM` (Ctrl+Break) ve `KILL` alır. Windows'ta yeniden yükleme sinyali olmadığı için `--reload-signal` hata verir.
+
 ### Çıkış
 
 Durum satırları stderr'e yazılır, komutun stdout'u temiz kalır. Ctrl-C, Ctrl-\\, SIGTERM ve SIGHUP önce komutu kapatır, sonra programı bitirir. Çıkış kodları:
 
 - Sinyalle kapanınca `128 + sinyal numarası`, örneğin Ctrl-C için 130.
+- Windows'ta Ctrl+C için 130, Ctrl+Break için 149.
 - `q` ile 0.
 - Hatalı argümanda, hatalı ayar dosyasında veya `check` sorun bulursa 2.
 - İzleme başlatılamaz veya sürdürülemezse 1, örneğin izlenen yol yoksa. Kurallardan birinde bu olursa hepsi kapatılır.
@@ -234,7 +253,7 @@ Komutun hata vermesi veya hiç başlatılamaması (örneğin adı yanlış yazı
 
 ## Nasıl çalışır
 
-- **İzleme:** `notify` kütüphanesi Linux'ta inotify, macOS'ta FSEvents kullanır. İzleme ilk çalışmadan önce başlar. Linux'ta yok sayılan dizinler hiç izlenmez, okunamayan dizinler için uyarı yazılır ve devam edilir. macOS'ta kendi okunamayan dizinlerinizdeki değişiklikler de bildirilir. Tek dosya izlenirken üst dizin dinlenir, böylece editörün dosyayı yenisiyle değiştirmesi izlemeyi koparmaz.
+- **İzleme:** `notify` kütüphanesi Linux'ta inotify, macOS'ta FSEvents, Windows'ta ReadDirectoryChangesW kullanır. İzleme ilk çalışmadan önce başlar. Linux'ta yok sayılan dizinler hiç izlenmez, okunamayan dizinler için uyarı yazılır ve devam edilir. macOS'ta kendi okunamayan dizinlerinizdeki değişiklikler de bildirilir. Tek dosya izlenirken üst dizin dinlenir, böylece editörün dosyayı yenisiyle değiştirmesi izlemeyi koparmaz.
 - **Yok sayma:** Öncelik sırası `-i` kalıpları, en yakından depo köküne doğru `.gitignore` dosyaları, `.git/info/exclude` ve genel git ayarıdır. `.git` her zaman yok sayılır. Değişen `.gitignore` hemen geçerli olur, bozuk satırlar uyarıyla atlanır. Git deposunda `core.ignorecase` açıksa (macOS'ta genellikle açıktır) bu dosyalardaki kalıplarda git gibi büyük küçük harf ayrımı yapılmaz. `-i` kalıpları programın çalıştırıldığı dizine göredir ve `!kalıp` ile bir dosya geri alınabilir. `-w` ile açıkça verilen yolun kendisi yok sayılmaz.
 - **Varsayılan olarak yok sayılanlar:** Editörlerin bıraktığı geçici dosyalar çalışma başlatmaz. Bu kalıplar `.gitignore` dosyalarından önce gelir. Tamamını `--no-default-ignores` ile, tek bir kalıbı örneğin `-i '!*~'` ile kapatabilirsiniz.
   - vim: `.*.sw[l-px]`, `.sw[l-px]` (`.swp`, `.swo`, `.swx` gibi takas dosyaları), `.*.swpx`, `.swpx` ve `4913`
@@ -246,7 +265,7 @@ Komutun hata vermesi veya hiç başlatılamaması (örneğin adı yanlış yazı
 - **Olay türü:** `--events` sistemin bildirdiği türe bakmaz. Dosyanın önceden bilinip bilinmediğini ve şimdi var olup olmadığını karşılaştırır. Bu yüzden geçici dosya üzerinden kaydeden editörler de `change` sayılır. Yeniden adlandırma bir `remove` ve bir `create` olur.
 - **Kurallar:** Her kural kendi iş parçacığında ve kendi izleyicisiyle çalışır.
 - **Döngü koruması:** Komut izlenen bir dosyaya her çalışmada yazıyorsa kendini yeniden başlatır. Art arda altı çalışma, başlangıçtan hep aynı süre sonra ve aynı dosyayla bölünürse bundan şüphelenilir. Her seferinde başka adla dosya oluşturan komutlarda bu sayı ondur. Sonraki çalışma 1 saniye bekletilir. Bu sırada komut çalışmadığı için gelen bir değişiklik sizden gelmiş demektir ve bekleme hemen biter. Döngü sürerse dosyanın adını ve uygun `-i` kalıbını (kurallarda `ignore` ayarını) söyleyen bir uyarı yazılır, bekleme her seferinde iki katına çıkar ve 30 saniyede durur. Kancaların, yeniden yükleme sinyalinin ve birbirini tetikleyen kuralların oluşturduğu döngüler de böyle yakalanır.
-- **Kapatma:** Komut kendi süreç grubunda başlar. Yeni çalışmadan önce gruba SIGTERM (veya `--signal` ile seçilen), süre dolarsa SIGKILL gönderilir. Komut kendiliğinden bitmiş olsa bile arkada bıraktığı süreçler kapatılır.
+- **Kapatma:** Komut kendi süreç grubunda başlar. Yeni çalışmadan önce gruba SIGTERM (veya `--signal` ile seçilen), süre dolarsa SIGKILL gönderilir. Komut kendiliğinden bitmiş olsa bile arkada bıraktığı süreçler kapatılır. Windows'taki karşılığı [Windows](#windows) başlığındadır.
 - **Kaybolmayan değişiklik:** Yalnızca yeni çalışma başlamadan önce olmuş değişiklikler ayrıca çalışma başlatmaz, çünkü o çalışma onları zaten görür. Bildirim geç gelirse (macOS'ta olabilir) dosyanın değişme zamanı çalışmanın başlangıcıyla karşılaştırılır. Böylece kapanırken dosya yazan bir komut kendini sonsuza dek yeniden başlatmaz.
 
 ## Geliştirme
@@ -261,8 +280,12 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 
 ## Sınırlar
 
-- **macOS'ta denenenler:** Testler ve program macOS 27.3, Apple M4 üzerinde çalıştırıldı. FSEvents ile izleme, süreçlerin kapatılması, sözde terminalde tuşlar, Ctrl-Z ve arka plan, bash 3.2 ile tamamlama ve zsh tamamlamasının yüklenmesi denendi. Büyük küçük harf ayrımı yapan bir APFS diski, başka bir kullanıcının okunamayan dizinleri, fish ve hazır paketin kurulumu denenmedi. Windows desteklenmez.
-- **Masaüstü bildiriminin ekranda göründüğü doğrulanmadı.** `--notify` Linux'ta `notify-send`, macOS'ta `osascript` programını çağırır. Testler sahte bir programla yapıldı. macOS'ta gerçek `osascript` da çağrıldı, ama bildirimin görünüp görünmediğine bakılmadı.
+- **macOS'ta denenenler:** Testler ve program macOS 27.3, Apple M4 üzerinde çalıştırıldı. FSEvents ile izleme, süreçlerin kapatılması, sözde terminalde tuşlar, Ctrl-Z ve arka plan, bash 3.2 ile tamamlama ve zsh tamamlamasının yüklenmesi denendi. Büyük küçük harf ayrımı yapan bir APFS diski, başka bir kullanıcının okunamayan dizinleri, fish ve hazır paketin kurulumu denenmedi. Aynı paketteki Intel sürümü Apple Silicon üzerinde Rosetta ile çalıştırıldı, gerçek bir Intel Mac'te denenmedi.
+- **Windows'ta denenenler:** Testler GitHub'ın Windows Server 2022 makinesinde koşar, programı orada elle kullanan olmadı. Süreçlerin kapatılması, `cmd`, dosya bildirimleri, yoklama ve konsolda tuşlar denendi. Konsol penceresinin kapatılması, renkler ve ekranın temizlenmesi **denenmedi**.
+- **Windows'ta olmayanlar:** `--reload-signal`, `TERM` ve `KILL` dışındaki sinyaller, PowerShell için tamamlama betiği ve Git Bash penceresinde (mintty) tek tuşlar. Windows Terminal, PowerShell ve `cmd` pencerelerinde tuşlar çalışır.
+- Windows'ta izlenen bir dizinin üst dizinleri program çalışırken taşınamaz veya yeniden adlandırılamaz.
+- Windows'ta UTF-8 olmayan komut çıktısındaki Türkçe harfler, `parallel` kipte ve `--quiet` ile konsolda `�` olarak görünür.
+- **Masaüstü bildiriminin ekranda göründüğü doğrulanmadı.** `--notify` Linux'ta `notify-send`, macOS'ta `osascript`, Windows'ta `powershell.exe` programını çağırır. Testler sahte bir programla yapıldı. macOS'ta gerçek `osascript`, Windows'ta gerçek PowerShell de çağrıldı, ama bildirimin görünüp görünmediğine bakılmadı.
 - **Gerçek bir ağ diski denenmedi.** `--poll` yerel diskte, sistem bildirimleri kapalıyken denendi. Zamanı yalnızca saniye olarak tutan bir dosya sisteminde, aynı saniyede ve aynı boyutta yapılan ikinci değişiklik görülmeyebilir.
 - Yoklama her seferinde bütün ağacı gezer. Büyük ağaçlarda aralığı artırmanız gerekebilir.
 - Ayar dosyası çalışırken değişirse kurallar yenilenmez, programı yeniden başlatmanız gerekir. `run` ile kural seçenekleri komut satırından değiştirilemez.
@@ -275,8 +298,8 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 - JSON dosyası kendiliğinden küçülmez veya döndürülmez.
 - Döngü koruması zamanlamaya bakan bir tahmindir. Süresi çok değişen komutların döngüsü geç fark edilebilir veya hiç fark edilmeyebilir. Çok yüklü bir bilgisayarda kısa komutlarda da bu olabilir. Her çalışmayı aynı anda bölen başka bir program da döngü sayılabilir.
 - `--exts` kullanılırken izlenen dizinin dışına taşınan bir dizin çalışma başlatmaz.
-- `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
-- `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
+- Linux ve macOS'ta `setsid` ile kendi oturumunu açan veya başka bir süreç grubuna geçen süreçler kapatılamaz. Başka kullanıcının yetkisiyle çalışan süreçler (örneğin `sudo`) de kapatılamayabilir, bu durumda uyarı yazılır.
+- Linux ve macOS'ta `ripple-watch` SIGKILL ile öldürülürse komutu kapatamaz.
 - Durum satırlarında yalnızca program adı görünür. Argümanlar gizli değer içerebileceği için yazılmaz.
 - Komut klavyeden girdi alamaz, stdin boştur. Terminalde bastığınız tuşları ripple-watch okur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.

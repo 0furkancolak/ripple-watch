@@ -10,6 +10,7 @@ use crate::changed_paths::ChangedPaths;
 use crate::json::Object;
 use crate::outcome::Outcome;
 use crate::report;
+use crate::resolved_path::resolve;
 use crate::rule::{LogTarget, Rule};
 use crate::signal::Signal;
 
@@ -55,7 +56,7 @@ impl EventLog {
         let (target, path) = match target {
             None => (Target::Nothing, None),
             Some(LogTarget::Stdout) => (Target::Stdout, None),
-            Some(LogTarget::File(path)) => (Target::File(open_file(path)?), Some(path.canonicalize()?)),
+            Some(LogTarget::File(path)) => (Target::File(open_file(path)?), Some(resolve(path)?)),
         };
         Ok(Self { target, path, has_failed: AtomicBool::new(false) })
     }

@@ -74,18 +74,18 @@ fn list_shows_the_watched_files() {
         fixture.write(name, "");
     }
     fixture.write(".gitignore", "target/\n");
-    assert_eq!(fixture.output_of(&["--list"]), (".gitignore\nsrc/a.rs\nsrc/b.txt\n".into(), Some(0)));
-    assert_eq!(fixture.output_of(&["--list", "--exts", "rs", "make"]).0, "src/a.rs\n");
+    assert_eq!(fixture.paths_from(&["--list"]), (".gitignore\nsrc/a.rs\nsrc/b.txt\n".into(), Some(0)));
+    assert_eq!(fixture.paths_from(&["--list", "--exts", "rs", "make"]).0, "src/a.rs\n");
 
     let rule = |name: &str, path: &str| {
         format!("[[rule]]\nname = \"{name}\"\nwatch = [\"{path}\"]\ncommand = \"echo run >> $LOG\"\n")
     };
     fixture.write_config(&(rule("one", "src") + &rule("two", ".gitignore")));
     assert_eq!(
-        fixture.output_of(&["run", "--list"]).0,
+        fixture.paths_from(&["run", "--list"]).0,
         "one | src/a.rs\none | src/b.txt\ntwo | .gitignore\n"
     );
-    assert_eq!(fixture.output_of(&["run", "--list", "two"]).0, ".gitignore\n");
+    assert_eq!(fixture.paths_from(&["run", "--list", "two"]).0, ".gitignore\n");
     assert!(fixture.runs().is_empty());
 }
 
@@ -94,8 +94,7 @@ fn explain_tells_why_a_file_does_not_count() {
     let fixture = Fixture::new();
     fixture.write(".gitignore", "target/\n*.log\n!keep.log\n");
     fixture.write("src/.gitignore", "secret\n");
-    let root = fixture.path("").canonicalize().unwrap();
-    let root = root.display();
+    let root = fixture.root().to_str().unwrap().replace('\\', "/");
     let cases = [
         ("src/a.rs", "watched".to_string()),
         ("keep.log", "watched".into()),
@@ -108,12 +107,12 @@ fn explain_tells_why_a_file_does_not_count() {
         ("/etc", "not below a watched path".into()),
     ];
     for (path, reason) in cases {
-        let (output, code) = fixture.output_of(&["-i", "*.tmp", "--explain", path]);
+        let (output, code) = fixture.paths_from(&["-i", "*.tmp", "--explain", path]);
         assert_eq!(output, format!("{path}: {reason}\n"));
         assert_eq!(code, Some(if reason == "watched" { 0 } else { 1 }), "{path}");
     }
-    let (output, _) = fixture.output_of(&["--exts=rs", "--explain", "src/a.txt"]);
+    let (output, _) = fixture.paths_from(&["--exts=rs", "--explain", "src/a.txt"]);
     assert_eq!(output, "src/a.txt: the extension is not one of rs\n");
-    let (output, _) = fixture.output_of(&["-w", "src", "--explain", "src/../src/a"]);
+    let (output, _) = fixture.paths_from(&["-w", "src", "--explain", "src/../src/a"]);
     assert_eq!(output, "src/../src/a: watched\n");
 }

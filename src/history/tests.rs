@@ -1,4 +1,3 @@
-use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 use super::*;
@@ -6,7 +5,7 @@ use super::*;
 fn history(milliseconds: &[u64]) -> History {
     let mut history = History::default();
     for duration in milliseconds {
-        history.add(Outcome::Exited(ExitStatus::from_raw(0)), Duration::from_millis(*duration));
+        history.add(Outcome::Exited(ExitStatus::default()), Duration::from_millis(*duration));
     }
     history
 }

@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+
+use crate::file_facts::{self, Fingerprint};
 
 #[cfg(test)]
 mod tests;
@@ -30,24 +31,18 @@ pub enum State {
     /// Its own times change with its content, which is looked at anyway.
     Directory,
     File {
-        modified: (i64, i64),
-        changed: (i64, i64),
         length: u64,
-        inode: u64,
+        fingerprint: Fingerprint,
     },
 }
 
 impl State {
-    pub fn of(metadata: &Metadata) -> Self {
+    /// `metadata` has to belong to `path`.
+    pub fn of(path: &Path, metadata: &Metadata) -> Self {
         if metadata.is_dir() {
             return Self::Directory;
         }
-        Self::File {
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-            length: metadata.len(),
-            inode: metadata.ino(),
-        }
+        Self::File { length: metadata.len(), fingerprint: file_facts::fingerprint(path, metadata) }
     }
 }
 

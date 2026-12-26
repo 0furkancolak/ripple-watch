@@ -9,10 +9,15 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod freedesktop;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use freedesktop as system;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
 
 pub fn show(title: &str, text: &str) -> io::Result<()> {
     let child = system::command(title, text)

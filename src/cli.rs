@@ -1,13 +1,13 @@
 //! Command line parsing.
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::completions::{SUBCOMMANDS, Shell};
 use crate::config_file;
 use crate::options::{self, OPTIONS, OptionSpec, Scope, Value};
+use crate::os_text;
 use crate::rule::{
     self, ChangeKind, CommandLine, DefaultIgnores, LogTarget, Options, Order, Placeholders, Plan, Purpose,
     Rule,
@@ -267,16 +267,14 @@ fn name_of(option: &str) -> String {
 
 /// Splits `--watch=src`. Anything else stays whole, so that `--help=1` is an unknown option.
 fn split_attached_value(argument: OsString) -> (OsString, Option<OsString>) {
-    let bytes = argument.as_bytes();
-    let Some(position) = bytes.iter().position(|byte| *byte == b'=') else {
+    let Some((name, value)) = os_text::split_once(&argument, "=") else {
         return (argument, None);
     };
-    let (name, value) = (&bytes[..position], &bytes[position + 1..]);
-    let takes_value = |option: &OptionSpec| option.long.as_bytes() == name && option.value != Value::None;
+    let takes_value = |option: &OptionSpec| name == option.long && option.value != Value::None;
     if !OPTIONS.iter().any(takes_value) {
         return (argument, None);
     }
-    (OsStr::from_bytes(name).into(), Some(OsStr::from_bytes(value).into()))
+    (name.into(), Some(value.into()))
 }
 
 fn value_of(option: &str, arguments: &mut impl Iterator<Item = OsString>) -> Result<OsString, String> {

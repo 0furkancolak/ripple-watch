@@ -7,6 +7,10 @@ use std::process::Command;
 
 use support::Fixture;
 
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+/// Windows has a `bash` of its own, which only starts Linux.
+const BASH: &str = if cfg!(windows) { r"C:\Program Files\Git\bin\bash.exe" } else { "bash" };
+
 #[test]
 fn init_writes_a_file_that_works_and_never_overwrites() {
     let fixture = Fixture::new();
@@ -70,7 +74,8 @@ fn check_finds_problems_without_running_anything() {
 #[test]
 fn events_are_logged_as_json_lines() {
     let fixture = Fixture::new();
-    let log = fixture.path("events \".json");
+    // Windows does not allow the quote in a name.
+    let log = fixture.path(if cfg!(windows) { "events '.json" } else { "events \".json" });
     let script = "test ! -e broken || exit 3";
     let watch = fixture.watch(&["--json", log.to_str().unwrap()], &["sh", "-c", script, "made-up-secret"]);
     watch.wait_for_output("command ended");
@@ -85,13 +90,13 @@ fn events_are_logged_as_json_lines() {
     let program = "import json,sys\nfor line in sys.stdin:\n e=json.loads(line)\n \
                    print(e['event'], e.get('result'), e.get('exit_code'), len(e.get('changed',[])))";
     fs::write(fixture.path("read.py"), program).unwrap();
-    let output = Command::new("python3")
+    let output = Command::new(PYTHON)
         .arg(fixture.path("read.py"))
         .stdin(fs::File::open(&log).unwrap())
         .output()
         .unwrap();
     let expected = "started None None 0\nended succeeded 0 0\nstarted None None 1\nended failed 3 0\n";
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected, "{text}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n"), expected, "{text}");
 }
 
 #[test]
@@ -100,7 +105,7 @@ fn json_to_stdout_names_the_rules() {
     fixture.write_config("[[rule]]\nname = \"one\"\ncommand = \"exec sleep 60\"\n");
     let (mut watch, stdout) = fixture.watch_with_piped_stdout(&["run", "--json=-"], &[]);
     watch.wait_for_output("running");
-    watch.interrupt(libc::SIGTERM);
+    watch.interrupt(support::SIGTERM);
     let output = std::io::read_to_string(stdout).unwrap();
     let lines: Vec<&str> = output.lines().collect();
     assert_eq!(lines.len(), 2, "{output}");
@@ -136,7 +141,7 @@ fn complete_in_bash(fixture: &Fixture, words: &[&str]) -> String {
         quoted.join(" "),
         words.len() - 1
     );
-    let output = Command::new("bash").args(["-c", &question]).output().unwrap();
+    let output = Command::new(BASH).args(["-c", &question]).output().unwrap();
     assert!(output.stderr.is_empty(), "{output:?}");
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }

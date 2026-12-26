@@ -1,13 +1,14 @@
 //! Answers questions about the rules without running anything.
 
+use std::borrow::Cow;
 use std::error::Error;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::ignore_rules::{DEFAULT_PATTERNS, Reason};
+use crate::launch;
+use crate::resolved_path;
 use crate::rule::{Plan, Rule};
 use crate::watcher::{self, FileWatcher, Selection, Verdict};
 
@@ -22,7 +23,7 @@ pub fn list(plan: &Plan) -> Result<u8, Box<dyn Error>> {
         let (selection, mut watcher) = open(rule)?;
         for file in watcher.files() {
             output.extend_from_slice(prefix(plan, rule).as_bytes());
-            output.extend_from_slice(shorten(&file, selection.base()).as_os_str().as_bytes());
+            output.extend_from_slice(&printable(shorten(&file, selection.base())));
             output.push(b'\n');
         }
     }
@@ -62,20 +63,9 @@ pub fn check(plan: &Plan) -> bool {
 fn missing_program(rule: &Rule) -> Option<String> {
     let commands = [Some(&rule.command), rule.on_success.as_ref(), rule.on_failure.as_ref()];
     let mut programs = commands.into_iter().flatten().map(|command| &command.program);
-    programs.find(|program| !exists(program)).map(|program| format!("cannot find the program {program:?}"))
-}
-
-/// Looks where starting the program would look.
-fn exists(program: &OsStr) -> bool {
-    if program.as_bytes().contains(&b'/') {
-        return is_executable(Path::new(program));
-    }
-    let search_path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&search_path).any(|directory| is_executable(&directory.join(program)))
-}
-
-fn is_executable(path: &Path) -> bool {
-    path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    programs
+        .find(|program| !launch::can_find(program))
+        .map(|program| format!("cannot find the program {program:?}"))
 }
 
 fn open(rule: &Rule) -> Result<(Selection, FileWatcher), Box<dyn Error>> {
@@ -120,15 +110,26 @@ fn resolve(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
         let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) else {
             // Ends in `..` or is the root directory.
-            let resolved = ancestor.canonicalize().unwrap_or_else(|_| ancestor.to_path_buf());
+            let resolved = resolved_path::resolve(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
             return missing.iter().rev().fold(resolved, |path, name| path.join(name));
         };
         missing.push(name.to_os_string());
-        if let Ok(resolved) = parent.canonicalize() {
+        if let Ok(resolved) = resolved_path::resolve(parent) {
             return missing.iter().rev().fold(resolved, |path, name| path.join(name));
         }
     }
     path.to_path_buf()
+}
+
+#[cfg(unix)]
+fn printable(path: &Path) -> Cow<'_, [u8]> {
+    path.as_os_str().as_encoded_bytes().into()
+}
+
+/// The console refuses the whole output if a single name is not valid Unicode.
+#[cfg(windows)]
+fn printable(path: &Path) -> Cow<'_, [u8]> {
+    path.to_string_lossy().into_owned().into_bytes().into()
 }
 
 fn print(output: &[u8]) {

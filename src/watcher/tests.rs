@@ -15,7 +15,7 @@ fn watch(directory: &TempDir, names: &[&str]) -> FileWatcher {
 }
 
 fn event_for(kind: EventKind, directory: &TempDir, name: &str) -> Event {
-    let path = directory.path().canonicalize().unwrap().join(name);
+    let path = resolve(directory.path()).unwrap().join(name);
     Event::new(kind).add_path(path)
 }
 

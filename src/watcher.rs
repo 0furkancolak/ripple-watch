@@ -3,14 +3,17 @@
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use ignore::gitignore::Gitignore;
+#[cfg(windows)]
+use notify::event::ModifyKind;
 use notify::{Event, EventHandler, EventKind, NullWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::file_facts::{self, FileId};
 use crate::ignore_rules::{self, IgnoreRules, Reason};
+use crate::resolved_path::resolve;
 use crate::rule::Rule;
 use crate::walk::Walk;
 
@@ -68,11 +71,10 @@ enum Target {
     Tree(Box<IgnoreRules>),
 }
 
-/// A new directory may get the inode number of a deleted one, but not its creation time.
+/// A new directory may get the number of a deleted one, but not its creation time.
 #[derive(PartialEq)]
 struct Identity {
-    device: u64,
-    inode: u64,
+    id: FileId,
     /// Not every file system stores it.
     created: Option<SystemTime>,
 }
@@ -98,7 +100,7 @@ pub enum Verdict {
 
 impl Selection {
     pub fn new(rule: &Rule) -> Result<Self, Box<dyn Error>> {
-        let base = std::env::current_dir()?.canonicalize()?;
+        let base = resolve(&std::env::current_dir()?)?;
         let ignored = ignore_rules::compile_patterns(&rule.all_ignore_patterns(), &base)
             .map_err(|error| format!("invalid ignore pattern: {error}"))?;
         let paths = rule.paths.iter().map(|path| base.join(path)).collect();
@@ -181,6 +183,10 @@ impl FileWatcher {
         if matches!(event.kind, EventKind::Access(_)) {
             return Ok(None);
         }
+        #[cfg(windows)]
+        if is_echo_of_an_entry(event) {
+            return Ok(None);
+        }
         for root in &mut self.roots {
             root.follow(&mut *self.backend, event)?;
         }
@@ -243,7 +249,7 @@ fn take_snapshot(roots: &mut [Root], extensions: &Extensions) -> Snapshot {
 impl Root {
     fn new(path: &Path, extra: &Gitignore) -> io::Result<Self> {
         // Events carry resolved paths on macOS, where /tmp is a link to /private/tmp.
-        let path = path.canonicalize()?;
+        let path = resolve(path)?;
         let (directory, target) = if path.is_dir() {
             let rules = IgnoreRules::new(path.clone(), extra.clone());
             (path, Target::Tree(Box::new(rules)))
@@ -292,7 +298,7 @@ impl Root {
         let rules = match &mut self.target {
             Target::File(file) => {
                 if let Ok(metadata) = file.symlink_metadata() {
-                    snapshot.states.insert(file.clone(), State::of(&metadata));
+                    snapshot.states.insert(file.clone(), State::of(file, &metadata));
                 }
                 return;
             }
@@ -300,7 +306,8 @@ impl Root {
         };
         let mut walk = Walk::below(&self.directory, rules);
         for entry in walk.by_ref().filter(|entry| extensions.accept(&entry.path)) {
-            snapshot.states.insert(entry.path, State::of(&entry.metadata));
+            let state = State::of(&entry.path, &entry.metadata);
+            snapshot.states.insert(entry.path, state);
         }
         snapshot.unreadable.extend(walk.into_unreadable());
     }
@@ -323,16 +330,21 @@ impl Root {
     }
 }
 
+/// Windows also reports the directory around every file that comes or goes, even around an ignored
+/// one. The file itself has an event of its own.
+#[cfg(windows)]
+fn is_echo_of_an_entry(event: &Event) -> bool {
+    matches!(event.kind, EventKind::Modify(ModifyKind::Any)) && event.paths.iter().all(|path| path.is_dir())
+}
+
 /// A file has a second name if only the case differs on a file system that ignores it.
 fn is_same_file(path: &Path, other: &Path) -> bool {
-    let inode_of =
-        |path: &Path| path.symlink_metadata().ok().map(|metadata| (metadata.dev(), metadata.ino()));
-    inode_of(path).is_some_and(|inode| Some(inode) == inode_of(other))
+    let id_of = |path: &Path| file_facts::id_of_entry(path).ok();
+    id_of(path).is_some_and(|id| Some(id) == id_of(other))
 }
 
 impl Identity {
     fn of(path: &Path) -> io::Result<Self> {
-        let metadata = path.metadata()?;
-        Ok(Self { device: metadata.dev(), inode: metadata.ino(), created: metadata.created().ok() })
+        Ok(Self { id: file_facts::id_of_target(path)?, created: path.metadata()?.created().ok() })
     }
 }

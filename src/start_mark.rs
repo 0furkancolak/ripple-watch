@@ -3,17 +3,17 @@
 //! FSEvents on macOS may deliver an event well after the change. A file that the previous run wrote
 //! while stopping would then look like a new change and restart the command forever.
 
-use std::fs::Metadata;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::file_facts;
+
 #[cfg(test)]
 mod tests;
 
-/// File timestamps may lag behind the clock by one kernel tick, 10 ms at most.
+/// File timestamps may lag behind the clock by one kernel tick: 10 ms at most, 16 ms on Windows.
 const TIMESTAMP_LAG: Duration = Duration::from_millis(20);
 
 pub struct StartMark {
@@ -73,20 +73,12 @@ impl Evidence {
 /// `None` means unknown.
 fn change_time(path: &Path) -> Option<SystemTime> {
     match path.symlink_metadata() {
-        Ok(metadata) => status_change_time(&metadata),
+        Ok(metadata) => file_facts::change_time(path, &metadata),
         Err(error) if is_missing(&error) => {
             path.ancestors().skip(1).find_map(|ancestor| ancestor.metadata().ok())?.modified().ok()
         }
         Err(_) => None,
     }
-}
-
-/// Unlike the modification time, this one also covers renames and cannot be set by programs.
-fn status_change_time(metadata: &Metadata) -> Option<SystemTime> {
-    let seconds = u64::try_from(metadata.ctime()).ok()?;
-    let nanoseconds = u32::try_from(metadata.ctime_nsec()).ok()?;
-    // A file system that stores whole seconds is too coarse for the comparison.
-    (nanoseconds != 0).then(|| SystemTime::UNIX_EPOCH + Duration::new(seconds, nanoseconds))
 }
 
 fn is_missing(error: &io::Error) -> bool {

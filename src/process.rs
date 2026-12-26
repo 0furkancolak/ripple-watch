@@ -1,12 +1,12 @@
-//! Runs the command in its own process group, so that everything it starts can be stopped with it.
+//! Runs the command in a process group of its own, so that everything it starts can be stopped with it.
 
 use std::io;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::changed_paths::Variable;
+use crate::launch;
 use crate::output::Sinks;
 use crate::rule::CommandLine;
 use crate::signal::Signal;
@@ -17,7 +17,7 @@ mod group;
 mod tests;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// How long the kernel gets to remove processes after SIGKILL.
+/// How long the kernel gets to remove processes after killing them.
 const KILL_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct Run {
@@ -50,27 +50,20 @@ pub enum StopOutcome {
 
 impl Run {
     pub fn start(command_line: &CommandLine, environment: &[Variable], sinks: Sinks) -> io::Result<Self> {
-        let mut command = Command::new(&command_line.program);
+        let mut command = launch::command_for(command_line);
         for (name, value) in environment {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             };
         }
-        let leader = command
-            .args(&command_line.arguments)
+        command
             // A background process group is suspended when it reads from the terminal.
             .stdin(Stdio::null())
             .stdout(sinks.stdout)
-            .stderr(sinks.stderr)
-            .process_group(0)
-            .spawn()?;
-        Ok(Self {
-            group: ProcessGroup::led_by(leader.id()),
-            leader,
-            leader_state: LeaderState::Running,
-            group_state: GroupState::Present,
-        })
+            .stderr(sinks.stderr);
+        let (leader, group) = ProcessGroup::start(&mut command)?;
+        Ok(Self { leader, group, leader_state: LeaderState::Running, group_state: GroupState::Present })
     }
 
     /// Returns the command's exit status once, when it has ended.
@@ -103,12 +96,7 @@ impl Run {
         if self.leader_state == LeaderState::Exited {
             return Ok(());
         }
-        // SAFETY: kill takes plain integers. The id is still taken, because the status of the
-        // leader has not been collected yet.
-        match unsafe { libc::kill(self.leader.id() as libc::pid_t, signal.number) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
+        self.group.signal_leader(signal)
     }
 
     pub fn stop(mut self, signal: Signal, grace: Duration) -> StopOutcome {
@@ -116,7 +104,7 @@ impl Run {
             return StopOutcome::Terminated;
         }
         // Failures need no handling here: a group that is still present gets reported as such.
-        let _ = self.group.signal(signal.number);
+        let _ = self.group.signal(signal);
         if self.wait_until_gone(grace) {
             return StopOutcome::Terminated;
         }
@@ -124,7 +112,7 @@ impl Run {
     }
 
     fn kill(&mut self) -> StopOutcome {
-        let _ = self.group.signal(libc::SIGKILL);
+        let _ = self.group.signal(Signal::KILL);
         if self.wait_until_gone(KILL_TIMEOUT) {
             return StopOutcome::Killed;
         }

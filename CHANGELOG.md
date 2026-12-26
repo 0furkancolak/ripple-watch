@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.1.0 (not released yet)
+## 0.1.1
+
+- The Mac package also runs on Macs with an Intel processor.
+- A package for Windows (x86_64). Shell commands run with `cmd`, and a job object ends everything that a command started. `--reload-signal` does not exist there.
+- Installation with Homebrew and Scoop.
+
+## 0.1.0
 
 First version.
 

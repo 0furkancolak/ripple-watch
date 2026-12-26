@@ -1,6 +1,7 @@
 //! Decides what happens to the output of a command.
 
-use std::io::{self, BufRead, BufReader, PipeReader, Read, Write};
+use std::borrow::Cow;
+use std::io::{self, BufRead, BufReader, IsTerminal, PipeReader, Read, Write};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -114,7 +115,7 @@ impl Capture {
         match &held.label {
             Some(label) => copy_lines(tail.bytes.as_slice(), &prefix_of(label, &stderr), stderr),
             None => {
-                let _ = stderr.lock().write_all(&tail.bytes);
+                let _ = stderr.lock().write_all(&printable(&tail.bytes, &stderr));
             }
         }
     }
@@ -122,7 +123,7 @@ impl Capture {
     fn pass_on_lines(
         &mut self,
         label: &Label,
-        target: impl Write + io::IsTerminal + Send + 'static,
+        target: impl Write + IsTerminal + Send + 'static,
     ) -> io::Result<Stdio> {
         let (reader, writer) = io::pipe()?;
         let prefix = prefix_of(label, &target);
@@ -167,11 +168,28 @@ fn collect(mut source: PipeReader, target: &Mutex<Tail>) {
     }
 }
 
-fn prefix_of(label: &Label, target: &impl io::IsTerminal) -> String {
+fn prefix_of(label: &Label, target: &impl IsTerminal) -> String {
     format!("{} | ", label.text_for(target))
 }
 
-fn copy_lines(source: impl Read, prefix: &str, mut target: impl Write) {
+#[cfg(unix)]
+fn printable<'a>(bytes: &'a [u8], _target: &impl IsTerminal) -> Cow<'a, [u8]> {
+    bytes.into()
+}
+
+/// A Windows console refuses everything that is not UTF-8, which many programs still write there.
+#[cfg(windows)]
+fn printable<'a>(bytes: &'a [u8], target: &impl IsTerminal) -> Cow<'a, [u8]> {
+    if !target.is_terminal() {
+        return bytes.into();
+    }
+    match String::from_utf8_lossy(bytes) {
+        Cow::Borrowed(text) => text.as_bytes().into(),
+        Cow::Owned(text) => text.into_bytes().into(),
+    }
+}
+
+fn copy_lines(source: impl Read, prefix: &str, mut target: impl Write + IsTerminal) {
     let mut source = BufReader::new(source);
     loop {
         let mut line = prefix.as_bytes().to_vec();
@@ -183,6 +201,6 @@ fn copy_lines(source: impl Read, prefix: &str, mut target: impl Write) {
             line.push(b'\n');
         }
         // Goes on when the reader is gone, because the command must not block on a full pipe.
-        let _ = target.write_all(&line);
+        let _ = target.write_all(&printable(&line, &target));
     }
 }

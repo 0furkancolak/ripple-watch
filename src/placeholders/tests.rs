@@ -11,8 +11,11 @@ fn values_are_put_in_once_and_literally() {
     assert_eq!(filled.arguments, ["/a/-x", "/a/{name}", "in=/a/-x", "in=/a/{name}", "/a", "{other}"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn unusual_bytes_survive() {
+    use std::os::unix::ffi::OsStringExt;
+
     let file = PathBuf::from(OsString::from_vec(b"/a/\xff\n".to_vec()));
     assert_eq!(fill(&command(&["p", "{path}"]), std::slice::from_ref(&file)).arguments, [file.as_os_str()]);
 }

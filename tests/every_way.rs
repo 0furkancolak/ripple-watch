@@ -20,12 +20,15 @@ fn with_config(fixture: &Fixture, script: &str, order: &str) -> Watch {
     fixture.watch(&["run"], &[])
 }
 
+/// Not the default one.
+const OTHER_SIGNAL: &str = if cfg!(windows) { "KILL" } else { "HUP" };
+
 const WAYS: [(&str, Start); 8] = [
     ("quiet", |fixture, script| with_options(fixture, script, &["--quiet"])),
     ("events", |fixture, script| with_options(fixture, script, &["--events", "create,change"])),
     ("poll", |fixture, script| with_options(fixture, script, &["--poll", "50"])),
     ("timeout", |fixture, script| with_options(fixture, script, &["--timeout", "60000"])),
-    ("signal", |fixture, script| with_options(fixture, script, &["--signal", "HUP"])),
+    ("signal", |fixture, script| with_options(fixture, script, &["--signal", OTHER_SIGNAL])),
     ("placeholder", |fixture, script| {
         let command = ["sh", "-c", &fixture.script(script), "sh", "{path}"];
         let watch = fixture.watch(&["--debounce", "20"], &command);
@@ -48,7 +51,7 @@ fn children_of_the_command_never_survive_it() {
                 fixture.write("a", "");
                 let children = fixture.wait_for_runs(2);
                 assert!(!is_running(&children[0]), "{way}");
-                watch.interrupt(libc::SIGTERM);
+                watch.interrupt(support::SIGTERM);
                 assert!(fixture.runs().iter().all(|child| !is_running(child)), "{way}");
             });
         }

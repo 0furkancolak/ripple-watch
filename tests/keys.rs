@@ -1,4 +1,5 @@
-//! Keys and the summary.
+//! Keys and the summary. The console of Windows has its own tests in `windows.rs`.
+#![cfg(unix)]
 
 mod support;
 
@@ -57,7 +58,7 @@ fn a_signal_gives_the_terminal_back() {
     let fixture = Fixture::new();
     let mut terminal = start(&fixture, &[]);
     terminal.wait_for_mode(support::Mode::SingleKeys);
-    assert_eq!(terminal.watch.interrupt(libc::SIGTERM), Some(143));
+    assert_eq!(terminal.watch.interrupt(support::SIGTERM), Some(128 + support::SIGTERM));
     terminal.wait_for_mode(support::Mode::Lines);
 }
 

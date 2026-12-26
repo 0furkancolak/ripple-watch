@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -13,7 +12,11 @@ const PATHS_VARIABLE: &str = "RIPPLE_WATCH_CHANGED_PATHS";
 /// Set to 1 when the list is incomplete, otherwise absent.
 const TRUNCATED_VARIABLE: &str = "RIPPLE_WATCH_TRUNCATED";
 /// Linux refuses to start a program with a variable of 128 KiB or more.
+#[cfg(unix)]
 const MAX_BYTES: usize = 32 * 1024;
+/// Windows allows 32767 characters for a variable together with its name.
+#[cfg(windows)]
+const MAX_BYTES: usize = 32 * 1000;
 
 /// A variable to set, or to remove if the value is `None`.
 pub type Variable = (&'static str, Option<OsString>);
@@ -28,7 +31,7 @@ pub struct ChangedPaths {
 
 impl ChangedPaths {
     pub fn add(&mut self, path: PathBuf) {
-        let bytes = path.as_os_str().as_bytes();
+        let bytes = path.as_os_str().as_encoded_bytes();
         let length = bytes.len() + 1;
         if self.paths.contains(&path) {
             return;

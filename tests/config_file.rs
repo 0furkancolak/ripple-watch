@@ -69,7 +69,7 @@ fn paths_are_relative_to_the_configuration_file() {
     fixture.write("project/src/a", "");
     fixture.write(
         "project/rules.toml",
-        &fixture.script("[[rule]]\nname = \"a\"\nwatch = [\"src\"]\ncommand = \"pwd >> $LOG\"\n"),
+        &fixture.config("[[rule]]\nname = \"a\"\nwatch = [\"src\"]\ncommand = \"pwd >> $LOG\"\n"),
     );
     let _watch = fixture.watch(&["run", "--config", "project/rules.toml"], &[]);
     assert!(fixture.wait_for_runs(1)[0].ends_with("/project"));
@@ -137,7 +137,7 @@ fn parallel_output_and_status_lines_carry_the_name() {
     watch.wait_for_output("one: command ended");
     watch.wait_for_output("two: command ended");
     watch.wait_for_output("one | err\n");
-    watch.interrupt(libc::SIGINT);
+    watch.interrupt(support::SIGINT);
     let output = std::io::read_to_string(stdout).unwrap();
     let mut lines: Vec<&str> = output.lines().collect();
     lines.sort();
@@ -159,7 +159,7 @@ fn a_signal_stops_the_commands_of_all_rules() {
     );
     let mut watch = fixture.watch(&["run"], &[]);
     let processes = fixture.wait_for_runs(2);
-    assert_eq!(watch.interrupt(libc::SIGTERM), Some(143));
+    assert_eq!(watch.interrupt(support::SIGTERM), Some(128 + support::SIGTERM));
     assert!(processes.iter().all(|process| !is_running(process)));
 }
 
@@ -230,7 +230,7 @@ fn invalid_files_are_rejected_without_showing_the_command() {
     ];
     for (content, message) in cases {
         let fixture = Fixture::new();
-        fixture.write_config(content);
+        fixture.write("ripple-watch.toml", content);
         let mut watch = fixture.watch(&["run"], &[]);
         assert_eq!(watch.wait_for_exit(), Some(2), "{content}");
         let output = watch.output();
@@ -246,7 +246,7 @@ fn invalid_files_are_rejected_without_showing_the_command() {
 #[test]
 fn a_program_called_run_is_still_reachable() {
     let fixture = Fixture::new();
-    fixture.write_executable("run", &fixture.script("#!/bin/sh\necho run >> $LOG\n"));
+    fixture.write_program("run", "echo run >> $LOG");
     let watch = fixture.watch(&["--", "run"], &[]);
     watch.wait_for_output("running run");
     let watch = fixture.watch(&["--postpone", "run"], &[]);

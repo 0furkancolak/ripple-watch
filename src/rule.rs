@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::ignore_rules::DEFAULT_PATTERNS;
+use crate::launch;
 use crate::placeholders;
 use crate::signal::Signal;
 
@@ -182,6 +183,15 @@ impl Rule {
                 return Err("the command after a run is empty".into());
             }
         }
+        for command in [Some(&self.command), self.on_success.as_ref(), self.on_failure.as_ref()] {
+            command.map_or(Ok(()), launch::check)?;
+        }
+        if cfg!(windows) && self.reload_signal.is_some() {
+            return Err(
+                "Windows has no signal that reloads a program, so a reload signal cannot be used there"
+                    .into(),
+            );
+        }
         if self.reload_signal.is_some() && self.on_busy != OnBusy::Restart {
             return Err("a reload signal replaces a restart and does not work with queue or ignore".into());
         }
@@ -213,7 +223,7 @@ impl Options {
 
 impl CommandLine {
     pub fn shell(script: &str) -> Self {
-        Self { program: "sh".into(), arguments: vec!["-c".into(), script.into()] }
+        launch::shell(script)
     }
 }
 
@@ -250,7 +260,9 @@ pub fn parse_extension(text: &str) -> Result<String, String> {
     match text.strip_prefix('.').unwrap_or(text) {
         "" => Err("an extension is empty".into()),
         // Only the part after the last dot is an extension, `tar.gz` would never match.
-        extension if extension.contains(['.', '/']) => Err(format!("{extension:?} is not an extension")),
+        extension if extension.contains('.') || extension.contains(std::path::is_separator) => {
+            Err(format!("{extension:?} is not an extension"))
+        }
         extension => Ok(extension.to_string()),
     }
 }

@@ -5,13 +5,15 @@
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::os_text;
 use crate::rule::CommandLine;
 
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod windows;
 
 const PATH: &str = "{path}";
 const DIRECTORY: &str = "{dir}";
@@ -35,6 +37,12 @@ pub fn check(command: &CommandLine) -> Result<(), String> {
                     you can pass it as an argument: sh -c 'cat \"$1\"' sh {path}"
             .into());
     }
+    #[cfg(windows)]
+    if windows::code_arguments(command).iter().any(contains_placeholder) {
+        return Err("a placeholder inside of code would run file names as code, \
+                    you can give it to a program or a script file directly: findstr TODO {path}"
+            .into());
+    }
     Ok(())
 }
 
@@ -53,37 +61,42 @@ pub fn fill(command: &CommandLine, files: &[PathBuf]) -> CommandLine {
 }
 
 fn fill_argument(argument: &OsStr, file: &Path) -> OsString {
-    let directory = file.parent().unwrap_or(file).as_os_str().as_bytes();
-    let name = file.file_name().unwrap_or_default().as_bytes();
-    let mut filled = Vec::new();
-    let mut rest = argument.as_bytes();
-    while let Some(byte) = rest.first() {
-        if let Some(after) = rest.strip_prefix(PATH.as_bytes()) {
-            filled.extend_from_slice(file.as_os_str().as_bytes());
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix(DIRECTORY.as_bytes()) {
-            filled.extend_from_slice(directory);
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix(NAME.as_bytes()) {
-            if filled.is_empty() && name.starts_with(b"-") {
-                // Would be taken for an option otherwise.
-                filled.extend_from_slice(b"./");
-            }
-            filled.extend_from_slice(name);
-            rest = after;
-        } else {
-            filled.push(*byte);
-            rest = &rest[1..];
+    let mut filled = OsString::new();
+    let mut rest = argument;
+    while let Some((before, placeholder, after)) = split_at_placeholder(rest) {
+        filled.push(before);
+        match placeholder {
+            PATH => filled.push(file),
+            DIRECTORY => filled.push(file.parent().unwrap_or(file)),
+            _ => push_name(&mut filled, file.file_name().unwrap_or_default()),
         }
+        rest = after;
     }
-    OsString::from_vec(filled)
+    filled.push(rest);
+    filled
+}
+
+fn push_name(filled: &mut OsString, name: &OsStr) {
+    if filled.is_empty() && name.as_encoded_bytes().starts_with(b"-") {
+        // Would be taken for an option otherwise.
+        filled.push("./");
+    }
+    filled.push(name);
+}
+
+/// Returns what is before the first placeholder, the placeholder, and what is after it.
+fn split_at_placeholder(text: &OsStr) -> Option<(&OsStr, &'static str, &OsStr)> {
+    [PATH, DIRECTORY, NAME]
+        .into_iter()
+        .filter_map(|placeholder| {
+            let (before, after) = os_text::split_once(text, placeholder)?;
+            Some((before, placeholder, after))
+        })
+        .min_by_key(|(before, _, _)| before.len())
 }
 
 fn contains_placeholder(argument: impl AsRef<OsStr>) -> bool {
-    let bytes = argument.as_ref().as_bytes();
-    [PATH, DIRECTORY, NAME]
-        .iter()
-        .any(|placeholder| bytes.windows(placeholder.len()).any(|window| window == placeholder.as_bytes()))
+    split_at_placeholder(argument.as_ref()).is_some()
 }
 
 /// Also finds the shell in `env bash -c CODE`.
@@ -100,13 +113,19 @@ fn code_arguments(command: &CommandLine) -> impl Iterator<Item = &OsString> {
     code.into_iter()
 }
 
+#[cfg(unix)]
 fn is_interpreter(word: &OsStr) -> bool {
     Path::new(word).file_name().is_some_and(|name| INTERPRETERS.iter().any(|known| name == *known))
 }
 
+#[cfg(windows)]
+fn is_interpreter(word: &OsStr) -> bool {
+    INTERPRETERS.iter().any(|known| windows::is_program(word, known))
+}
+
 /// `-c`, `-e`, or several short options at once as in `-ec`.
 fn introduces_code(word: &OsStr) -> bool {
-    match word.as_bytes() {
+    match word.as_encoded_bytes() {
         [b'-', b'-', ..] => false,
         [b'-', .., last] => matches!(last, b'c' | b'e'),
         _ => false,

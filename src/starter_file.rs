@@ -30,10 +30,18 @@ const PROJECTS: [Project; 4] = [
     Project { marker: "Makefile", rule: "name = \"make\"\ncommand = [\"make\"]\n" },
 ];
 
+#[cfg(unix)]
 const FALLBACK_RULE: &str = "\
 name = \"changes\"
 postpone = true
 command = 'echo \"$RIPPLE_WATCH_CHANGED_PATHS\"'
+";
+/// `set` shows the variable without running file names as code, unlike `echo %NAME%`.
+#[cfg(windows)]
+const FALLBACK_RULE: &str = "\
+name = \"changes\"
+postpone = true
+command = 'set RIPPLE_WATCH_CHANGED_PATHS'
 ";
 
 /// Never touches a file that exists already.

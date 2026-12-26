@@ -14,9 +14,9 @@ fn changed_paths_replace_placeholders() {
     fixture.assert_no_more_runs(0);
 
     fixture.write("-a b;$(x).txt", "");
-    let root = fixture.path("").canonicalize().unwrap();
-    let root = root.to_str().unwrap();
-    let expected = [&format!("{root}/-a b;$(x).txt"), &format!("--in={root}"), "./-a b;$(x).txt", "end"];
+    let file = fixture.path("-a b;$(x).txt");
+    let root = fixture.root().display();
+    let expected = [file.to_str().unwrap(), &format!("--in={root}"), "./-a b;$(x).txt", "end"];
     assert_eq!(fixture.wait_for_runs(4), expected);
 }
 
@@ -29,8 +29,7 @@ fn one_argument_per_changed_file() {
     watch.wait_for_output("waiting for a change");
     fixture.write("1.a", "");
     fixture.write("2.a", "");
-    let root = fixture.path("").canonicalize().unwrap();
-    assert_eq!(fixture.wait_for_runs(1), [format!("1.a 2.a {} ", root.display())]);
+    assert_eq!(fixture.wait_for_runs(1), [format!("1.a 2.a {} ", fixture.root().display())]);
 }
 
 #[test]
@@ -49,6 +48,7 @@ fn a_deleted_file_does_not_stop_a_command_that_needs_files() {
     assert!(is_running(run.split(' ').next().unwrap()));
 }
 
+#[cfg(unix)]
 #[test]
 fn enter_repeats_the_latest_paths() {
     let fixture = Fixture::new();
@@ -75,6 +75,7 @@ fn placeholders_in_code_are_refused() {
     assert_eq!(fixture.wait_for_runs(1), ["{name}"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_stop_signal_can_be_chosen() {
     let fixture = Fixture::new();
@@ -87,6 +88,7 @@ fn the_stop_signal_can_be_chosen() {
     assert_eq!(fixture.wait_for_runs(3), ["run", "int", "run"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_reload_signal_keeps_the_command_running() {
     let fixture = Fixture::new();
@@ -105,10 +107,11 @@ fn a_reload_signal_keeps_the_command_running() {
     fixture.assert_no_more_runs(3);
     assert_eq!(fixture.runs()[1..], ["reload", "reload"]);
     assert!(is_running(&server));
-    assert_eq!(watch.interrupt(libc::SIGTERM), Some(143));
+    assert_eq!(watch.interrupt(support::SIGTERM), Some(128 + support::SIGTERM));
     assert!(!is_running(&server));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_change_starts_an_ended_command_again_instead_of_reloading_it() {
     let fixture = Fixture::new();
@@ -118,6 +121,7 @@ fn a_change_starts_an_ended_command_again_instead_of_reloading_it() {
     fixture.wait_for_runs(2);
 }
 
+#[cfg(unix)]
 #[test]
 fn reloads_that_cause_themselves_are_slowed_down() {
     let fixture = Fixture::new();

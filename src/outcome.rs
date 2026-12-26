@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -14,6 +13,7 @@ const DURATION_VARIABLE: &str = "RIPPLE_WATCH_DURATION_MS";
 /// The numbers that shells and `timeout` use.
 const TIMED_OUT_CODE: i32 = 124;
 const NOT_STARTED_CODE: i32 = 127;
+#[cfg(unix)]
 const SIGNAL_CODE_BASE: i32 = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,10 +30,7 @@ impl Outcome {
 
     pub fn exit_code(self) -> i32 {
         match self {
-            Self::Exited(status) => match status.signal() {
-                Some(signal) => SIGNAL_CODE_BASE + signal,
-                None => status.code().unwrap_or_default(),
-            },
+            Self::Exited(status) => exit_code_of(status),
             Self::TimedOut => TIMED_OUT_CODE,
             Self::NotStarted => NOT_STARTED_CODE,
         }
@@ -47,6 +44,22 @@ impl Outcome {
             (DURATION_VARIABLE, text(duration.as_millis().to_string())),
         ]
     }
+}
+
+#[cfg(unix)]
+fn exit_code_of(status: ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+
+    match status.signal() {
+        Some(signal) => SIGNAL_CODE_BASE + signal,
+        None => status.code().unwrap_or_default(),
+    }
+}
+
+/// Every program has an exit code there, even one that was killed.
+#[cfg(windows)]
+fn exit_code_of(status: ExitStatus) -> i32 {
+    status.code().unwrap_or_default()
 }
 
 /// Keeps the values of an outer ripple-watch away from the command.

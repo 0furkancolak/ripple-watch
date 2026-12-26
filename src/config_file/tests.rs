@@ -21,7 +21,7 @@ fn every_key_reaches_the_rule() {
         postpone = true
         debounce = 20
         grace = 30
-        signal = "INT"
+        signal = "KILL"
         timeout = 40
         quiet = true
         notify = true
@@ -46,7 +46,7 @@ fn every_key_reaches_the_rule() {
         postpone: true,
         debounce: Duration::from_millis(20),
         grace: Duration::from_millis(30),
-        stop_signal: Signal::parse("INT").unwrap(),
+        stop_signal: Signal::KILL,
         reload_signal: None,
         timeout: Some(Duration::from_millis(40)),
         clear: true,

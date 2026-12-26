@@ -28,7 +28,12 @@ fn every_option_is_read_where_it_belongs() {
         let parse = |words: &[&str]| cli::parse(words.iter().map(OsString::from));
         let as_rule = parse(&[&argument, "make"]);
         let with_run = parse(&["run", &argument]);
-        assert_eq!(as_rule.is_ok(), option.scope != Scope::File, "{argument}: {as_rule:?}");
+        let is_missing_here = cfg!(windows) && option.long == "--reload-signal";
+        assert_eq!(
+            as_rule.is_ok(),
+            option.scope != Scope::File && !is_missing_here,
+            "{argument}: {as_rule:?}"
+        );
         assert_eq!(with_run.is_ok(), option.scope != Scope::Rule, "{argument}: {with_run:?}");
     }
 }

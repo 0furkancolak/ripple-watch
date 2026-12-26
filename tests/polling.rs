@@ -59,6 +59,7 @@ fn polling_stops_the_previous_run_and_loses_no_change() {
     assert!(is_latest_alone);
 }
 
+#[cfg(unix)]
 #[test]
 fn files_written_while_stopping_do_not_restart_a_polled_command() {
     let fixture = Fixture::new();

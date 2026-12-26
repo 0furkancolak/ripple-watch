@@ -1,11 +1,9 @@
 //! Runs every rule in a thread of its own and passes on what concerns all of them.
 
 use std::error::Error;
+use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-
-use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
-use signal_hook::iterator::Signals;
 
 use crate::keyboard::{self, Key};
 use crate::label::Label;
@@ -14,6 +12,7 @@ use crate::report;
 use crate::rule::{Order, Plan, Rule};
 use crate::session::{self, Message, Mode, Session};
 use crate::shared::{Member, Shared};
+use crate::system_events::{self, SystemEvent};
 use crate::terminal;
 
 /// Shells report a process ended by signal N as 128 + N.
@@ -41,8 +40,10 @@ impl Drop for EndNotice {
 
 /// Watches until a signal arrives or a rule fails and returns the exit code.
 pub fn run(plan: &Plan) -> Result<u8, Box<dyn Error>> {
+    #[cfg(windows)]
+    terminal::allow_escape_sequences();
     let (sender, notices) = mpsc::channel();
-    forward_signals(sender.clone())?;
+    forward_system_events(sender.clone())?;
     let shared = Shared::new(plan)?;
     let mut inboxes = Vec::new();
     let mut sessions = Vec::new();
@@ -147,18 +148,12 @@ fn broadcast(inboxes: &[Sender<Message>], message: impl Fn() -> Message) {
     }
 }
 
-fn forward_signals(sender: Sender<Notice>) -> std::io::Result<()> {
-    let mut signals = Signals::new([SIGCHLD, SIGINT, SIGQUIT, SIGTERM, SIGHUP])?;
-    thread::spawn(move || {
-        for signal in signals.forever() {
-            let notice = match signal {
-                SIGCHLD => Notice::ChildEnded,
-                _ => Notice::Quit(SIGNAL_EXIT_BASE.saturating_add(signal as u8)),
-            };
-            if sender.send(notice).is_err() {
-                return;
-            }
-        }
-    });
-    Ok(())
+fn forward_system_events(sender: Sender<Notice>) -> io::Result<()> {
+    system_events::listen(move |event| {
+        let notice = match event {
+            SystemEvent::ChildEnded => Notice::ChildEnded,
+            SystemEvent::EndRequested(signal) => Notice::Quit(SIGNAL_EXIT_BASE.saturating_add(signal)),
+        };
+        sender.send(notice).is_ok()
+    })
 }

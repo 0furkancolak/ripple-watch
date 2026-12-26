@@ -1,7 +1,7 @@
 use super::*;
 
 fn snapshot(files: &[(&str, u64)], unreadable: &[&str]) -> Snapshot {
-    let state = |length| State::File { modified: (0, 0), changed: (0, 0), length, inode: 1 };
+    let state = |length| State::File { length, fingerprint: Fingerprint::default() };
     Snapshot {
         states: files.iter().map(|(path, length)| (path.into(), state(*length))).collect(),
         unreadable: unreadable.iter().map(Into::into).collect(),

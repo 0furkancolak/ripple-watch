@@ -76,6 +76,7 @@ fn a_change_during_a_run_replaces_that_run() {
     assert!(is_running(&second));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_next_run_waits_until_stubborn_processes_are_killed() {
     let fixture = Fixture::new();
@@ -110,6 +111,7 @@ fn background_processes_of_an_ended_command_are_stopped() {
     assert!(!is_running(&first));
 }
 
+#[cfg(unix)]
 #[test]
 fn files_written_while_stopping_do_not_cause_an_endless_loop() {
     let fixture = Fixture::new();
@@ -125,9 +127,7 @@ fn files_written_while_stopping_do_not_cause_an_endless_loop() {
 
 #[test]
 fn signals_stop_the_command_and_its_children() {
-    for (signal, exit_code) in
-        [(libc::SIGINT, 130), (libc::SIGTERM, 143), (libc::SIGHUP, 129), (libc::SIGQUIT, 131)]
-    {
+    for (signal, exit_code) in support::END_SIGNALS {
         let fixture = Fixture::new();
         let script = fixture.script("sleep 60 & echo $! >> $LOG; echo $$ >> $LOG; wait");
         let mut watch = fixture.watch(&[], &["sh", "-c", &script]);
@@ -138,6 +138,7 @@ fn signals_stop_the_command_and_its_children() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_signal_during_the_grace_period_prevents_the_next_run() {
     let fixture = Fixture::new();
@@ -148,7 +149,7 @@ fn a_signal_during_the_grace_period_prevents_the_next_run() {
     fixture.write("a.txt", "");
     watch.wait_for_output("changed");
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(watch.interrupt(libc::SIGINT), Some(130));
+    assert_eq!(watch.interrupt(support::SIGINT), Some(128 + support::SIGINT));
     assert_eq!(fixture.runs().len(), 1);
 }
 
@@ -188,7 +189,7 @@ fn a_command_that_cannot_start_is_retried_after_a_change() {
     watch.wait_for_output("cannot start");
     watch.wait_for_output("waiting for a change");
 
-    fixture.write_executable("tool", &format!("#!/bin/sh\n{}\n", fixture.script("echo run >> $LOG")));
+    fixture.write_program("tool", "echo run >> $LOG");
     fixture.wait_for_runs(1);
 }
 
@@ -222,6 +223,7 @@ fn invalid_input_is_reported() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn replacing_a_parent_of_the_watched_directory_ends_the_program() {
     let fixture = Fixture::new();
@@ -235,6 +237,7 @@ fn replacing_a_parent_of_the_watched_directory_ends_the_program() {
     watch.wait_for_output("was removed or replaced");
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_directories_do_not_prevent_the_start() {
     let fixture = Fixture::new();
@@ -274,7 +277,7 @@ fn changes_in_an_unreadable_directory_are_noticed() {
 }
 
 /// The name of the watched file still leads to it, because the file system ignores the case.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_watched_file_stays_watched_when_only_the_case_of_its_name_changes() {
     let fixture = Fixture::new();
@@ -373,7 +376,7 @@ fn saving_through_a_backup_and_a_temporary_file_is_noticed() {
     fixture.write("a.txt", "new");
     fs::remove_file(fixture.path("a.txt~")).unwrap();
     fixture.wait_for_runs(2);
-    watch.wait_for_output("/a.txt\"");
+    watch.wait_for_output(&format!("{}a.txt\"", support::SHOWN_SEPARATOR));
     fixture.assert_no_more_runs(2);
 
     // Like many other editors: move a finished temporary file into place.
@@ -403,7 +406,7 @@ fn arguments_never_appear_in_the_status_lines() {
         watch.wait_for_output(status);
         fixture.write("a.txt", "");
         watch.wait_for_output("changed");
-        watch.interrupt(libc::SIGINT);
+        watch.interrupt(support::SIGINT);
 
         let output = watch.output();
         assert!(!output.contains(SECRET) && !output.contains("--token"), "{output}");
@@ -421,7 +424,8 @@ fn a_command_that_changes_a_watched_file_is_slowed_down() {
     watch.wait_for_output("changes \"");
     let output = watch.output();
     assert!(output.contains("state [1].txt"), "{output}");
-    assert!(output.contains(r"-i '/state \[1\].txt'"), "{output}");
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert!(output.contains(&format!(r"-i {quote}/state \[1\].txt{quote}")), "{output}");
 
     thread::sleep(Duration::from_secs(2));
     let runs = fixture.runs().len();
@@ -467,8 +471,10 @@ fn a_user_who_saves_all_the_time_is_not_slowed_down() {
     let watch = fixture.watch(&[], &["sh", "-c", &script]);
     fixture.wait_for_runs(1);
 
+    // The `sh` of Git needs longer to start.
+    let interval = Duration::from_millis(if cfg!(windows) { 700 } else { 300 });
     for number in 1..=20 {
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(interval);
         fixture.write("a.txt", &format!("{number}\n"));
     }
     fixture.wait_for_run("20");
@@ -560,19 +566,24 @@ fn only_the_given_extensions_rerun_the_command() {
     fixture.wait_for_runs(5);
 }
 
+#[cfg(unix)]
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
+#[cfg(unix)]
 #[test]
-fn clear_empties_a_terminal_but_never_a_file() {
+fn clear_empties_a_terminal() {
     let fixture = Fixture::new();
     let mut terminal = fixture.watch_in_terminal(&["--clear"], &["echo", "hello"]);
     terminal.wait_for_screen("hello");
     assert!(terminal.screen().contains(CLEAR_SCREEN));
+}
 
+#[test]
+fn clear_leaves_a_file_alone() {
     let fixture = Fixture::new();
     let (mut watch, mut stdout) = fixture.watch_with_piped_stdout(&["--clear"], &["echo", "hello"]);
     watch.wait_for_output("command ended");
-    watch.interrupt(libc::SIGINT);
+    watch.interrupt(support::SIGINT);
     let mut text = String::new();
     stdout.read_to_string(&mut text).unwrap();
     assert_eq!(text, "hello\n");
@@ -599,9 +610,10 @@ fn the_command_learns_which_paths_changed() {
     fixture.write("next.txt", "");
     fixture.wait_for_run_containing("next.txt");
     let runs = fixture.runs()[before..].join("\n");
-    assert!(runs.contains("/slow") && !runs.contains("a b.txt"), "{runs}");
+    assert!(runs.contains(fixture.path("slow").to_str().unwrap()) && !runs.contains("a b.txt"), "{runs}");
 }
 
+#[cfg(unix)]
 #[test]
 fn enter_runs_the_command_again_without_taking_its_input() {
     let fixture = Fixture::new();
@@ -617,6 +629,7 @@ fn enter_runs_the_command_again_without_taking_its_input() {
     fixture.assert_no_more_runs(2);
 }
 
+#[cfg(unix)]
 #[test]
 fn enter_skips_the_pause_of_a_slowed_loop() {
     let fixture = Fixture::new();

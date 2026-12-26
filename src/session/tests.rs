@@ -36,7 +36,7 @@ impl LateReports {
 
     /// Watches for `duration` while `script` runs on every change and `user` does its part.
     fn watch(&self, script: &str, duration: Duration, user: impl FnOnce(&Path) + Send) {
-        let script = script.replace("$LOG", self.log().to_str().unwrap());
+        let script = script.replace("$LOG", &self.log().to_str().unwrap().replace('\\', "/"));
         let plan = self.plan(&script);
         let rule = &plan.rules[0];
         let shared = Shared::new(&plan).unwrap();
