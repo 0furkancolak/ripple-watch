@@ -153,7 +153,7 @@ fn cmd_runs_shell_commands_and_hooks() {
     let fixture = Fixture::new();
     let log = fixture.script("$LOG");
     let rule = format!(
-        "[[rule]]\nname = 'a'\ncommand = 'echo \"a b\">>\"{log}\" && cmd /c exit 3'\n\
+        "[[rule]]\nname = 'a'\ncommand = '(echo \"a b\")>>\"{log}\" && cmd /c exit 3'\n\
          on-failure = '(echo %RIPPLE_WATCH_EXIT_CODE%)>>\"{log}\"'\n"
     );
     fixture.write("ripple-watch.toml", &rule);
@@ -260,7 +260,7 @@ fn single_keys_work_in_a_console() {
     fixture.write("a.txt", "");
     fixture.assert_no_more_runs(2);
     press(&console, "xP");
-    fixture.wait_for_runs(3);
+    wait_until("the end of three runs", || watch.output().matches("command ended").count() == 3);
     press(&console, "h");
     watch.wait_for_output("p      pause");
     press(&console, "q");

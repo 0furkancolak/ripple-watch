@@ -7,6 +7,8 @@ use std::fs::File;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Console::{AllocConsole, CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
@@ -16,6 +18,8 @@ use super::{Fixture, Watch};
 /// Only Ctrl+Break can be sent to a single program, and it stands for both.
 pub const SIGINT: i32 = 21;
 pub const SIGTERM: i32 = 21;
+
+const UNTIL_AN_ENDED_PROCESS_IS_GONE: Duration = Duration::from_secs(1);
 
 /// Everything that asks the program to end, with the exit code that follows.
 pub const END_SIGNALS: [(i32, i32); 1] = [(SIGTERM, 149)];
@@ -107,7 +111,20 @@ pub fn send_signal(program: &Child, _signal: i32) {
     assert_ne!(result, 0, "{}", std::io::Error::last_os_error());
 }
 
+/// Windows lists an ended process until nobody has a handle to it any more, so one look is not
+/// enough.
 pub fn is_running(process: &str) -> bool {
+    let deadline = Instant::now() + UNTIL_AN_ENDED_PROCESS_IS_GONE;
+    while is_listed(process) {
+        if Instant::now() >= deadline {
+            return true;
+        }
+        thread::sleep(super::POLL_INTERVAL);
+    }
+    false
+}
+
+fn is_listed(process: &str) -> bool {
     let filter = format!("PID eq {process}");
     let output = Command::new("tasklist").args(["/nh", "/fo", "csv", "/fi", &filter]).output().unwrap();
     String::from_utf8_lossy(&output.stdout).contains(&format!("\"{process}\""))
