@@ -7,7 +7,7 @@ use std::io::Read;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{Fixture, is_running, run_with_closed_stdout};
+use support::{Fixture, is_running, run_with_closed_stdout, wait_until};
 
 #[test]
 fn a_change_reruns_the_command() {
@@ -597,7 +597,7 @@ fn the_command_learns_which_paths_changed() {
     let fixture = Fixture::new();
     let script =
         fixture.script("echo \"[$RIPPLE_WATCH_CHANGED_PATHS]\" >> $LOG; test ! -e slow || exec sleep 60");
-    let _watch = fixture.watch(&[], &["sh", "-c", &script]);
+    let watch = fixture.watch(&[], &["sh", "-c", &script]);
     assert_eq!(fixture.wait_for_runs(1), ["[]"]);
 
     fixture.write("a b.txt", "");
@@ -605,6 +605,11 @@ fn the_command_learns_which_paths_changed() {
     fixture.wait_for_run_containing("c.txt");
     let runs = fixture.runs().join("\n");
     assert!(runs.contains(fixture.path("a b.txt").to_str().unwrap()), "{runs}");
+
+    // A run that is still going on would be interrupted and hand its changes to the next one.
+    wait_until("the end of the run", || {
+        watch.output().lines().last().is_some_and(|line| line.contains("command ended"))
+    });
 
     // This run is interrupted, so the next one has to deal with its changes as well.
     fixture.write("slow", "");
