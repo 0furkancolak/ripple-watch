@@ -36,7 +36,6 @@ pub const NAMES: [&str; SIGNALS.len()] = {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Signal {
     name: &'static str,
-    #[cfg_attr(all(windows, not(test)), expect(dead_code, reason = "Windows has no signal numbers"))]
     pub number: c_int,
 }
 
