@@ -17,6 +17,12 @@ use std::thread;
 const WINDOW: Duration = Duration::from_millis(100);
 const DELAY: Duration = Duration::from_millis(400);
 
+/// A loop shows in its steady rhythm, and the `sh` of Git starts too unevenly for that.
+#[cfg(windows)]
+const SHELL: [&str; 2] = ["cmd", "/c"];
+#[cfg(unix)]
+const SHELL: [&str; 2] = ["sh", "-c"];
+
 struct LateReports {
     watched: TempDir,
     outside: TempDir,
@@ -37,7 +43,7 @@ impl LateReports {
 
     /// Watches for `duration` while `script` runs on every change and `user` does its part.
     fn watch(&self, script: &str, duration: Duration, user: impl FnOnce(&Path) + Send) {
-        let script = script.replace("$LOG", &self.log().to_str().unwrap().replace('\\', "/"));
+        let script = script.replace("$LOG", self.log().to_str().unwrap());
         let plan = self.plan(&script);
         let rule = &plan.rules[0];
         let shared = Shared::new(&plan).unwrap();
@@ -60,7 +66,8 @@ impl LateReports {
 
     fn plan(&self, script: &str) -> Plan {
         let directory = self.watched.path().to_str().unwrap();
-        let words = ["--debounce", "20", "-w", directory, "sh", "-c", script];
+        let [shell, option] = SHELL;
+        let words = ["--debounce", "20", "-w", directory, shell, option, script];
         match cli::parse(words.map(Into::into)) {
             Ok(Request::Watch(plan)) => plan,
             other => panic!("unexpected {other:?}"),
@@ -90,7 +97,10 @@ fn report_late(directory: &Path, sender: Sender<Message>) -> RecommendedWatcher 
 fn a_loop_through_late_reports_is_slowed_down() {
     let fixture = LateReports::new();
     let state = fixture.watched.path().join("state");
+    #[cfg(unix)]
     let script = format!("echo run >> $LOG; date +%N > '{}'", state.display());
+    #[cfg(windows)]
+    let script = format!("echo run>>$LOG& echo %TIME%>{}", state.display());
     fixture.watch(&script, Duration::from_secs(6), |_| {});
 
     // Without a slowdown there would be about a dozen.
