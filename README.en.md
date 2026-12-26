@@ -21,6 +21,8 @@ scoop bucket add 0furkancolak https://github.com/0furkancolak/scoop-bucket
 scoop install ripple-watch
 ```
 
+Installers are on [the page of the latest release](https://github.com/0furkancolak/ripple-watch/releases/latest): `-setup.exe` for Windows, `.deb` for Debian and Ubuntu. The Windows file is not signed, so Windows warns when it is opened.
+
 **From a package:** the [Releases](https://github.com/0furkancolak/ripple-watch/releases) page has archives for macOS (Apple Silicon and Intel), Linux (x86_64, glibc 2.35 or newer) and Windows (x86_64), and `SHA256SUMS`. Unpack one and copy `ripple-watch` to a directory in your `PATH`. The Mac package is signed and approved by Apple. The Windows package is not signed, so Windows warns when a copy downloaded by hand is opened.
 
 **From source:** with [Rust](https://rustup.rs) 1.91 or newer, in a copy of this repository:
@@ -91,4 +93,4 @@ The [Turkish documentation](README.md#sınırlar) has the full list.
 
 ## License
 
-[MIT](LICENSE). The licenses of the included libraries are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Please report security problems as described in [SECURITY.md](SECURITY.md).
+[Apache-2.0](LICENSE). The licenses of the included libraries are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Please report security problems as described in [SECURITY.md](SECURITY.md).

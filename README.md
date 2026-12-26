@@ -21,6 +21,8 @@ scoop bucket add 0furkancolak https://github.com/0furkancolak/scoop-bucket
 scoop install ripple-watch
 ```
 
+Kurulum dosyaları [son sürümün sayfasında](https://github.com/0furkancolak/ripple-watch/releases/latest): Windows için `-setup.exe`, Debian ve Ubuntu için `.deb`. Windows dosyası imzasız olduğu için ilk açılışta uyarı çıkar.
+
 **Paketten:** [Releases](https://github.com/0furkancolak/ripple-watch/releases) sayfasından sisteminize uygun arşivi ve `SHA256SUMS` dosyasını indirebilirsiniz. macOS (Apple Silicon ve Intel), Linux (x86_64, glibc 2.35 veya yenisi) ve Windows (x86_64) için paket vardır. Arşivi açtıktan sonra programı `PATH` içindeki bir dizine kopyalayabilirsiniz:
 
 ```sh
@@ -312,4 +314,4 @@ Paketleme ve yayın adımları [docs/YAYIN.md](docs/YAYIN.md) dosyasındadır, d
 
 ## Lisans
 
-[MIT](LICENSE). Programın içindeki kütüphanelerin lisansları [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) dosyasındadır.
+[Apache-2.0](LICENSE). Programın içindeki kütüphanelerin lisansları [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) dosyasındadır.
