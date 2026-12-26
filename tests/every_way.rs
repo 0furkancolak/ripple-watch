@@ -58,17 +58,30 @@ fn children_of_the_command_never_survive_it() {
     });
 }
 
+fn assert_loop_is_slowed_down(way: &str, start: Start) {
+    let fixture = Fixture::new();
+    fixture.write("state", "");
+    let watch = start(&fixture, "echo run >> $LOG; date +%N > state");
+    watch.wait_for_output("on every run");
+    assert!(fixture.runs().len() <= 10, "{way}: {} runs", fixture.runs().len());
+}
+
+#[cfg(unix)]
 #[test]
 fn loops_are_slowed_down() {
     std::thread::scope(|scope| {
         for (way, start) in WAYS {
-            scope.spawn(move || {
-                let fixture = Fixture::new();
-                fixture.write("state", "");
-                let watch = start(&fixture, "echo run >> $LOG; date +%N > state");
-                watch.wait_for_output("on every run");
-                assert!(fixture.runs().len() <= 10, "{way}: {} runs", fixture.runs().len());
-            });
+            scope.spawn(move || assert_loop_is_slowed_down(way, start));
         }
     });
+}
+
+/// A loop shows in its steady rhythm. The shell of Git starts processes so slowly that eight loops
+/// side by side disturb each other's rhythm.
+#[cfg(windows)]
+#[test]
+fn loops_are_slowed_down() {
+    for (way, start) in WAYS {
+        assert_loop_is_slowed_down(way, start);
+    }
 }

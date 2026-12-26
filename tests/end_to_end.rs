@@ -669,6 +669,7 @@ fn a_removed_directory_is_waited_for_on_request() {
     fixture.wait_for_runs(3);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_current_directory_may_be_replaced_as_well() {
     let fixture = Fixture::new();

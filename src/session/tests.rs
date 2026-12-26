@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::cli::{self, Request};
+use crate::resolved_path;
 use crate::rule::Plan;
 use crate::shared::Shared;
 use std::thread;
@@ -68,6 +69,8 @@ impl LateReports {
 }
 
 fn report_late(directory: &Path, sender: Sender<Message>) -> RecommendedWatcher {
+    // The reports name the directory as it is given here, and the session knows its resolved name.
+    let directory = resolved_path::resolve(directory).unwrap();
     let (delayed, events) = mpsc::channel::<(Instant, notify::Result<Event>)>();
     thread::spawn(move || {
         for (due, event) in events {
@@ -79,7 +82,7 @@ fn report_late(directory: &Path, sender: Sender<Message>) -> RecommendedWatcher 
         let _ = delayed.send((Instant::now() + DELAY, event));
     })
     .unwrap();
-    source.watch(directory, RecursiveMode::Recursive).unwrap();
+    source.watch(&directory, RecursiveMode::Recursive).unwrap();
     source
 }
 

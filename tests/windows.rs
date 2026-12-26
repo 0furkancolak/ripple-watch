@@ -154,12 +154,26 @@ fn cmd_runs_shell_commands_and_hooks() {
     let log = fixture.script("$LOG");
     let rule = format!(
         "[[rule]]\nname = 'a'\ncommand = 'echo \"a b\">>\"{log}\" && cmd /c exit 3'\n\
-         on-failure = 'echo %RIPPLE_WATCH_EXIT_CODE%>>\"{log}\"'\n"
+         on-failure = '(echo %RIPPLE_WATCH_EXIT_CODE%)>>\"{log}\"'\n"
     );
     fixture.write("ripple-watch.toml", &rule);
     assert_eq!(fixture.output_of(&["check"]), ("a: ok\n".into(), Some(0)));
     let _watch = fixture.watch(&["run"], &[]);
     assert_eq!(fixture.wait_for_runs(2), ["\"a b\"", "3"]);
+}
+
+/// Windows keeps a directory as long as a program works in it.
+#[test]
+fn the_current_directory_cannot_be_removed() {
+    let fixture = Fixture::new();
+    let script = fixture.script("cat input >> $LOG");
+    fixture.write("input", "old\n");
+    let _watch = fixture.watch(&["--wait-for-removed"], &["sh", "-c", &script]);
+    fixture.wait_for_runs(1);
+
+    assert!(fs::remove_dir(fixture.path("")).is_err());
+    fixture.write("input", "new\n");
+    fixture.wait_for_run("new");
 }
 
 #[test]
