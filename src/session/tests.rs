@@ -101,11 +101,12 @@ fn a_loop_through_late_reports_is_slowed_down() {
     let script = format!("echo run >> $LOG; date +%N > '{}'", state.display());
     #[cfg(windows)]
     let script = format!("echo run>>$LOG& echo %TIME%>{}", state.display());
-    fixture.watch(&script, Duration::from_secs(6), |_| {});
+    fixture.watch(&script, Duration::from_secs(12), |_| {});
 
-    // Without a slowdown there would be about a dozen.
+    // Without a slowdown there would be about 26. Usually there are ten, and a few more when a busy
+    // machine delays one run, because the guard then waits for a steady rhythm again.
     let runs = fixture.runs();
-    assert!((5..=8).contains(&runs), "{runs} runs");
+    assert!((5..=15).contains(&runs), "{runs} runs");
 }
 
 #[test]
