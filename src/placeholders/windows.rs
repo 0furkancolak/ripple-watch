@@ -32,10 +32,11 @@ pub fn is_program(word: &OsStr, name: &str) -> bool {
     Path::new(word).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name))
 }
 
-/// The code may follow the switch without a space.
+/// Other switches may stand before it in the same word, as in `/d/c`, and the code may follow it
+/// without a space.
 fn starts_cmd_code(argument: &OsString) -> bool {
-    let start = argument.as_encoded_bytes().get(..2).unwrap_or_default();
-    CMD_CODE_SWITCHES.iter().any(|switch| start.eq_ignore_ascii_case(switch.as_bytes()))
+    let argument = argument.to_string_lossy().to_ascii_lowercase();
+    CMD_CODE_SWITCHES.iter().any(|switch| argument.contains(switch))
 }
 
 fn names_script_file(argument: &OsString) -> bool {
