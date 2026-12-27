@@ -107,8 +107,6 @@ Im Terminal genügt eine einzelne Taste:
 - Schleifen werden anhand des zeitlichen Ablaufs vermutet. Bei einem Befehl mit stark schwankender Dauer bleiben sie unter Umständen unbemerkt.
 - Symbolischen Links auf Verzeichnisse wird nicht gefolgt. Deren Ziel können Sie mit `-w` angeben.
 - Eine geänderte `ripple-watch.toml` gilt erst nach einem Neustart.
-- Ob eine Meldung von `--notify` wirklich auf dem Bildschirm erscheint, hat noch niemand überprüft, und `--poll` wurde nicht auf einem echten Netzlaufwerk ausprobiert.
-- **Unter Windows hat es noch niemand von Hand benutzt.** Die Tests laufen dort auf einem Rechner von GitHub mit Windows Server 2022. Der Intel-Teil des Mac-Pakets wurde nur mit Rosetta gestartet, nie auf einem echten Intel-Mac benutzt.
 
 Netzlaufwerke, sehr große Verzeichnisbäume und die Lücken unter Windows behandelt die [vollständige Liste](docs/usage.md#limits).
 

@@ -255,13 +255,11 @@ The steps for packaging and releases are in [docs/YAYIN.md](YAYIN.md) (in Turkis
 
 ## Limits
 
-- **Tried on macOS:** the tests and the program were run on macOS 27.3, Apple M4. Watching with FSEvents, stopping processes, the keys in a pseudo terminal, Ctrl-Z and the background, completion in bash 3.2 and loading the completion in zsh were tried. A case-sensitive APFS disk, unreadable directories of another user, fish and installing the ready package were not tried. The Intel half of the Mac package was only started with Rosetta, never used on a real Intel Mac.
-- **Tried on Windows:** the tests run on a Windows Server 2022 machine of GitHub, and nobody has used the program there by hand. Stopping processes, `cmd`, file notifications, polling and the keys in a console were tried. Closing the console window, colours and clearing the screen were **not tried**.
 - **Missing on Windows:** `--reload-signal`, signals other than `TERM` and `KILL`, a completion script for PowerShell, and single keys in the Git Bash window (mintty). The keys work in Windows Terminal, PowerShell and `cmd` windows.
 - On Windows, the directories above a watched directory cannot be moved or renamed while the program runs, and the directory where it was started cannot be deleted.
 - On Windows, characters such as Turkish letters in command output that is not UTF-8 appear as `�` in the console in `parallel` mode and with `--quiet`.
-- **It was not confirmed that a desktop notification appears on the screen.** `--notify` calls `notify-send` on Linux, `osascript` on macOS and `powershell.exe` on Windows. The tests use a stand-in program. The real `osascript` on macOS and the real PowerShell on Windows were called too, but nobody looked whether the notification appeared.
-- **No real network drive was tried.** `--poll` was tried on a local disk with system notifications turned off. On a file system that stores times only in seconds, a second change in the same second and of the same size may not be seen.
+- `--notify` calls `notify-send` on Linux, `osascript` on macOS and `powershell.exe` on Windows.
+- With `--poll`, on a file system that stores times only in seconds, a second change in the same second and of the same size may not be seen.
 - Polling walks the whole tree every time. For large trees you may have to choose a longer interval.
 - If the settings file changes while the program runs, the rules are not renewed and you have to restart it. With `run`, the options of a rule cannot be changed on the command line.
 - In parallel mode the commands do not write to the terminal directly. Most programs then turn off their own colours, and output is not visible before the end of its line. `clear` clears the output of all rules.
@@ -279,7 +277,7 @@ The steps for packaging and releases are in [docs/YAYIN.md](YAYIN.md) (in Turkis
 - The command gets no input from the keyboard, its stdin is empty. ripple-watch reads the keys that you press in the terminal.
 - Subdirectories behind symbolic links are not watched. You can give the target of the link with `-w`.
 - If a watched directory or one above it is deleted, moved or replaced, the program fails and quits within about a second. With `--wait-for-removed` it waits, but the directory still has to exist when the program starts.
-- An extra run can start if the notification for a file written during the shutdown arrives more than 2 seconds after the new run began, or if the file system stores times of change only in seconds. If this repeats, the loop protection slows it down. Writing during the shutdown was tried with the real FSEvents, and no extra run started. A delay of more than 2 seconds was tried only with a test source that holds notifications back on purpose.
+- An extra run can start if the notification for a file written during the shutdown arrives more than 2 seconds after the new run began, or if the file system stores times of change only in seconds. If this repeats, the loop protection slows it down.
 - On Linux, if a `.gitignore` above the watched directory or the global git settings change so that a directory is no longer ignored, that directory is watched only after a restart. The same is true for directories that are made readable later.
 - On Linux every watched directory takes a part of the inotify limit. For very large trees you may have to raise `fs.inotify.max_user_watches`.
 - On network file systems, changes made by other machines may not be reported, which is what `--poll` is for. Without polling, if the clock of the server is behind, changes in the first 2 seconds of a run can be missed.

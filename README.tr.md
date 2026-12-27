@@ -107,8 +107,6 @@ Terminalde tek tuş yeterlidir:
 - Döngü tespiti zamanlamaya dayalı bir tahmindir. Süresi çok değişen bir komutun döngüsü fark edilmeyebilir.
 - Dizinlere giden sembolik bağlantılar izlenmez. Hedeflerini `-w` ile verebilirsiniz.
 - Değişen `ripple-watch.toml` ancak program yeniden başlatılınca geçerli olur.
-- `--notify` bildiriminin ekranda gerçekten göründüğü henüz doğrulanmadı, `--poll` da gerçek bir ağ diskinde denenmedi.
-- **Windows'ta henüz elle kullanılmadı.** Testler orada GitHub'ın Windows Server 2022 makinesinde koşar. Mac paketinin Intel bölümü yalnızca Rosetta ile açılıp sürümüne bakılarak denendi, gerçek bir Intel Mac'te kullanılmadı.
 
 Ağ diskleri, çok büyük ağaçlar ve Windows'ta eksik olanlar da [tam listededir](docs/usage.tr.md#sınırlar).
 

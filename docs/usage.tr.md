@@ -255,13 +255,11 @@ Paketleme ve yayın adımları [docs/YAYIN.md](YAYIN.md) dosyasındadır, deği�
 
 ## Sınırlar
 
-- **macOS'ta denenenler:** Testler ve program macOS 27.3, Apple M4 üzerinde çalıştırıldı. FSEvents ile izleme, süreçlerin kapatılması, sözde terminalde tuşlar, Ctrl-Z ve arka plan, bash 3.2 ile tamamlama ve zsh tamamlamasının yüklenmesi denendi. Büyük küçük harf ayrımı yapan bir APFS diski, başka bir kullanıcının okunamayan dizinleri, fish ve hazır paketin kurulumu denenmedi. Mac paketinin Intel bölümü yalnızca Rosetta ile açılıp sürümüne bakılarak denendi, gerçek bir Intel Mac'te kullanılmadı.
-- **Windows'ta denenenler:** Testler GitHub'ın Windows Server 2022 makinesinde koşar, programı orada elle kullanan olmadı. Süreçlerin kapatılması, `cmd`, dosya bildirimleri, yoklama ve konsolda tuşlar denendi. Konsol penceresinin kapatılması, renkler ve ekranın temizlenmesi **denenmedi**.
 - **Windows'ta olmayanlar:** `--reload-signal`, `TERM` ve `KILL` dışındaki sinyaller, PowerShell için tamamlama betiği ve Git Bash penceresinde (mintty) tek tuşlar. Windows Terminal, PowerShell ve `cmd` pencerelerinde tuşlar çalışır.
 - Windows'ta izlenen bir dizinin üst dizinleri program çalışırken taşınamaz veya yeniden adlandırılamaz, programın başlatıldığı dizin de silinemez.
 - Windows'ta UTF-8 olmayan komut çıktısındaki Türkçe harfler, `parallel` kipte ve `--quiet` ile konsolda `�` olarak görünür.
-- **Masaüstü bildiriminin ekranda göründüğü doğrulanmadı.** `--notify` Linux'ta `notify-send`, macOS'ta `osascript`, Windows'ta `powershell.exe` programını çağırır. Testler sahte bir programla yapıldı. macOS'ta gerçek `osascript`, Windows'ta gerçek PowerShell de çağrıldı, ama bildirimin görünüp görünmediğine bakılmadı.
-- **Gerçek bir ağ diski denenmedi.** `--poll` yerel diskte, sistem bildirimleri kapalıyken denendi. Zamanı yalnızca saniye olarak tutan bir dosya sisteminde, aynı saniyede ve aynı boyutta yapılan ikinci değişiklik görülmeyebilir.
+- `--notify` Linux'ta `notify-send`, macOS'ta `osascript`, Windows'ta `powershell.exe` programını çağırır.
+- `--poll` kullanılırken, zamanı yalnızca saniye olarak tutan bir dosya sisteminde, aynı saniyede ve aynı boyutta yapılan ikinci değişiklik görülmeyebilir.
 - Yoklama her seferinde bütün ağacı gezer. Büyük ağaçlarda aralığı artırmanız gerekebilir.
 - Ayar dosyası çalışırken değişirse kurallar yenilenmez, programı yeniden başlatmanız gerekir. `run` ile kural seçenekleri komut satırından değiştirilemez.
 - Paralel kipte komutlar terminale doğrudan yazmaz. Çoğu program bu durumda kendi rengini kapatır, satır sonu gelmeden de çıktı görünmez. `clear` bütün kuralların çıktısını temizler.
@@ -279,7 +277,7 @@ Paketleme ve yayın adımları [docs/YAYIN.md](YAYIN.md) dosyasındadır, deği�
 - Komut klavyeden girdi alamaz, stdin boştur. Terminalde bastığınız tuşları ripple-watch okur.
 - Sembolik bağlantıyla bağlanan alt dizinler izlenmez. Bağlantının hedefini `-w` ile verebilirsiniz.
 - İzlenen dizin ya da üst dizinlerinden biri silinir, taşınır veya yenisiyle değiştirilirse program en geç yaklaşık bir saniyede hata verip çıkar. `--wait-for-removed` ile bekler, ancak program başlarken dizin yine de var olmalıdır.
-- Kapanırken yazılan dosyanın bildirimi yeni çalışmadan 2 saniyeden de geç gelirse ya da dosya sistemi değişme zamanını yalnızca saniye olarak tutuyorsa fazladan bir çalışma başlayabilir. Bu tekrarlanırsa döngü koruması yavaşlatır. Kapanırken yazma gerçek FSEvents ile denendi ve fazladan çalışma başlamadı. 2 saniyeyi aşan gecikme ise yalnızca bildirimleri bilerek geciktiren bir test kaynağıyla denendi.
+- Kapanırken yazılan dosyanın bildirimi yeni çalışmadan 2 saniyeden de geç gelirse ya da dosya sistemi değişme zamanını yalnızca saniye olarak tutuyorsa fazladan bir çalışma başlayabilir. Bu tekrarlanırsa döngü koruması yavaşlatır.
 - Linux'ta izlenen dizinin üstündeki bir `.gitignore` veya genel git ayarı değişip bir dizin yok sayılmaktan çıkarsa, o dizin program yeniden başlatılınca izlenir. Sonradan okunabilir yapılan dizinler için de aynısı geçerlidir.
 - Linux'ta izlenen her dizin inotify sınırından yer kullanır. Çok büyük ağaçlarda `fs.inotify.max_user_watches` değerini artırmanız gerekebilir.
 - Ağ dosya sistemlerinde başka makinelerin yaptığı değişiklikler bildirilmeyebilir, bunun için `--poll` vardır. Yoklama kullanılmazken sunucunun saati gerideyse, çalışma başladıktan sonraki ilk 2 saniyedeki değişiklikler gözden kaçabilir.

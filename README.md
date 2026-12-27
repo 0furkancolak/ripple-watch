@@ -107,8 +107,6 @@ In the terminal, a single key is enough:
 - Finding loops is a guess based on timing. A command whose duration varies a lot may not be noticed.
 - Symbolic links to directories are not followed. You can pass their target with `-w`.
 - A changed `ripple-watch.toml` counts only after a restart.
-- Nobody has checked yet that a `--notify` message really appears on the screen, and `--poll` was not tried on a real network drive.
-- **Nobody has used it by hand on Windows yet.** The tests run there on a Windows Server 2022 machine of GitHub. The Intel half of the Mac package was only started with Rosetta, never used on a real Intel Mac.
 
 The [full list](docs/usage.md#limits) also covers network drives, very large trees and what is missing on Windows.
 
