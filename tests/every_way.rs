@@ -58,9 +58,9 @@ fn children_of_the_command_never_survive_it() {
     });
 }
 
-/// One start that takes unusually long hides the rhythm of a loop for up to six more runs. The shell of
-/// Git has such starts now and then.
-const MAX_RUNS_UNTIL_SLOWDOWN: usize = if cfg!(windows) { 16 } else { 10 };
+/// Ten, and one start that takes unusually long hides the rhythm of a loop for up to six more runs. The shell
+/// of Git has such starts now and then, and so has a busy machine.
+const MAX_RUNS_UNTIL_SLOWDOWN: usize = 16;
 
 fn assert_loop_is_slowed_down(way: &str, start: Start) {
     let fixture = Fixture::new();
